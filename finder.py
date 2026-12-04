@@ -77,6 +77,8 @@ WATCH_MAX_FOR_SALE = env("WATCH_MAX_FOR_SALE", 25, int)  # common records: lowes
 # Run budget (runs start hourly)
 RUN_MINUTES = env("RUN_MINUTES", 45, float)
 SELLER_MINUTES = env("SELLER_MINUTES", 28, float)  # sellers first, then the want list watch
+BIG_SELLER = env("BIG_SELLER", 5000, int)        # shops bigger than this: newest stock only
+BIG_SELLER_BACKLOG_PAGES = env("BIG_SELLER_BACKLOG_PAGES", 10, int)  # ...plus their newest 1,000 listings
 PROFILE_REFRESH_DAYS = 7
 PROFILE_MAX_PAGES = env("PROFILE_MAX_PAGES", 10_000, int)  # testing only
 SUGGESTION_TTL_DAYS = 14
@@ -522,6 +524,8 @@ def scan_seller(state, name, info, run):
         if not data or not data.get("listings"):
             info["swept"], info["page"] = True, 1
             break
+        if not info["swept"] and page == 1 and data["pagination"]["items"] > BIG_SELLER:
+            info["big"] = True  # huge shop: check its newest stock, then only new listings
         new = [l for l in data["listings"] if l["id"] not in seen]
         for listing in new:
             if minutes() >= SELLER_MINUTES:
@@ -541,7 +545,7 @@ def scan_seller(state, name, info, run):
             break
         if info["swept"] and not new:
             break  # caught up with older, already-checked stock
-        if page >= data["pagination"]["pages"]:
+        if page >= data["pagination"]["pages"] or (info.get("big") and page >= BIG_SELLER_BACKLOG_PAGES):
             info["swept"], info["page"] = True, 1
             break
         page += 1
