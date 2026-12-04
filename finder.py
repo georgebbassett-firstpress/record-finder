@@ -87,6 +87,7 @@ PER_SELLER_MINUTES = env("PER_SELLER_MINUTES", 6, float)  # so one huge shop can
 BIG_SELLER = env("BIG_SELLER", 5000, int)        # shops bigger than this: newest stock only
 BIG_SELLER_BACKLOG_PAGES = env("BIG_SELLER_BACKLOG_PAGES", 10, int)  # ...plus their newest 1,000 listings
 # Seller pool
+DAILY_ALL = env("DAILY_ALL", "0") == "1"           # check the whole pool daily instead of 1/7
 POOL_TARGET = env("POOL_TARGET", 1000, int)              # discovered sellers to keep
 MIN_STOCK = env("MIN_STOCK", 150, int)                   # discovered sellers need 150+ for sale
 MIN_SELLER_TOTAL_FOUND = env("MIN_SELLER_TOTAL_FOUND", 50, int)  # ...and 50+ ratings
@@ -102,6 +103,7 @@ PROFILE_REFRESH_DAYS = 7
 PROFILE_MAX_PAGES = env("PROFILE_MAX_PAGES", 10_000, int)  # testing only
 SUGGESTION_TTL_DAYS = 14
 STATE_FILE = env("STATE_FILE", "state.json")
+RUN_MODE = env("RUN_MODE", "full")  # "digest": just commands, digest and sheet
 DRY_RUN = env("DRY_RUN", "0") == "1"
 VERBOSE = env("VERBOSE", "0") == "1"  # never set in GitHub: logs are public
 
@@ -669,7 +671,7 @@ def due_found_sellers(state):
     for name, info in state["sellers"].items():
         if info["src"] != "found" or info.get("last", 0) >= start_of_day:
             continue
-        if group_of(name) == today.weekday() or promoted(info) or not info["swept"]:
+        if DAILY_ALL or group_of(name) == today.weekday() or promoted(info) or not info["swept"]:
             due.append(name)
     # promoted first, then never-checked, then the rest
     due.sort(key=lambda n: (not promoted(state["sellers"][n]), state["sellers"][n]["swept"]))
@@ -855,6 +857,10 @@ def main():
     run = {"checked": 0, "finds": 0, "instant": 0, "found_scanned": 0, "discovered": 0}
     try:
         handle_commands(state)
+        if RUN_MODE == "digest":
+            send_digest(state)
+            log_to_sheet(state)
+            return
         refresh_profile(state)
         state["_want_set"] = set(state["profile"].get("wants", []))
         save_state(state)

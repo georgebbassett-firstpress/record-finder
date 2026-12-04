@@ -2,7 +2,13 @@
 
 Hourly Discogs deal-finder for First Press, with alerts on Telegram.
 
-## What it does every hour
+## Schedule
+
+- **~4am UK**: the big daily scan (up to ~2.5 hours).
+- **~7am UK**: digest, Google Sheet update, and Telegram commands.
+- **Run workflow** button on the Actions tab runs a full scan any time.
+
+## What each scan does
 
 1. **Watched sellers.** Reads each seller's new listings (their whole shop on
    the first pass) and compares every listing with Discogs' suggested price
@@ -49,7 +55,7 @@ All thresholds are settings at the top of `finder.py`.
 | `/status` | Scan progress |
 | `/digest` | Send the digest now |
 
-Commands are picked up at the next hourly run.
+Commands are picked up at the next run (4am / 7am, or a manual run).
 
 ## Privacy
 

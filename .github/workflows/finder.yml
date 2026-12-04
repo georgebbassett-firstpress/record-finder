@@ -2,7 +2,8 @@ name: record-finder
 
 on:
   schedule:
-    - cron: "7 * * * *"   # every hour, at 7 minutes past
+    - cron: "17 4 * * *"  # 04:17 UTC (4am UK winter / 5am summer): the big daily scan
+    - cron: "5 7 * * *"   # 07:05 UTC (7am UK winter / 8am summer): digest + Telegram commands
   workflow_dispatch:       # "Run workflow" button for a manual run
 
 concurrency:
@@ -15,7 +16,7 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 175
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +39,14 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SELLERS: ${{ secrets.SELLERS }}
           SHEET_WEBHOOK: ${{ secrets.SHEET_WEBHOOK }}
+          RUN_MODE: ${{ github.event.schedule == '5 7 * * *' && 'digest' || 'full' }}
+          # Daily scan timeline (minutes from start): your sellers, then the
+          # discovered pool, then discovery, then price-checking your records.
+          MINE_MINUTES: "60"
+          FOUND_MINUTES: "110"
+          DISCOVERY_MINUTES: "135"
+          RUN_MINUTES: "150"
+          PER_SELLER_MINUTES: "8"
 
       - name: Save private state
         if: always()
@@ -50,7 +59,7 @@ jobs:
       - name: Keep the schedule alive
         if: github.event_name == 'schedule'
         run: |
-          if [ "$(date -u +%d%H)" = "0100" ]; then
+          if [ "$(date -u +%d%H)" = "0104" ]; then
             git config user.name "record-finder"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit --allow-empty -m "Monthly keep-alive"
