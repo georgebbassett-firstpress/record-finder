@@ -55,6 +55,8 @@ MIN_GAP = env("MIN_GAP", 6, float)
 MIN_CONDITION = env("MIN_CONDITION", "VG+")
 MIN_SELLER_RATING = env("MIN_SELLER_RATING", 98, float)
 MIN_SELLER_TOTAL = env("MIN_SELLER_TOTAL", 10, int)
+VINYL_ONLY = env("VINYL_ONLY", "1") == "1"
+MAX_PRICE = env("MAX_PRICE", 60, float)            # skip records costing more than this
 UK_POSTAGE = env("UK_POSTAGE", 5, float)          # when a listing gives none
 EU_POSTAGE = env("EU_POSTAGE", 10, float)
 INCLUDE_EU = env("INCLUDE_EU", "1") == "1"
@@ -380,9 +382,18 @@ def shop_price(state, release_id, market):
     return round(market * SHOP_RATIO, 2), "est."
 
 
+def is_vinyl(fmt):
+    """Discogs format strings: 'LP, Album', '7", Single', '2xLP + 2xCD', 'CD, Album'..."""
+    parts = [p.strip() for p in (fmt or "").split("+")]
+    return any(p.split(",")[0].strip().split("x")[-1] in ("LP", '7"', '10"', '12"', "Vinyl")
+               or p.startswith(("LP", '7"', '10"', '12"')) for p in parts)
+
+
 def evaluate(state, listing):
     """Return a find dict if the listing is underpriced, else None."""
     if listing.get("condition") not in OK_GRADES:
+        return None
+    if VINYL_ONLY and not is_vinyl(listing["release"].get("format")):
         return None
     where = region(listing.get("ships_from"))
     if not where:
@@ -398,7 +409,7 @@ def evaluate(state, listing):
     need = MIN_MARKUP if where == "UK" else MIN_MARKUP_EU
     default_post = UK_POSTAGE if where == "UK" else EU_POSTAGE
     price = rough_gbp(listing.get("price"))
-    if price is None:
+    if price is None or price > MAX_PRICE * 1.15:
         return None
     post = rough_gbp(listing.get("shipping_price")) or default_post
 
@@ -416,7 +427,7 @@ def evaluate(state, listing):
     price = exact["price"]["value"]
     post = (exact.get("shipping_price") or {}).get("value") or default_post
     cost = price + post
-    if shop < need * cost or shop - cost < MIN_GAP:
+    if price > MAX_PRICE or shop < need * cost or shop - cost < MIN_GAP:
         return None
 
     discount = 1 - cost / market
