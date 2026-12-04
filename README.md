@@ -1,41 +1,53 @@
 # record-finder
 
-Hourly scan of chosen Discogs sellers' inventories. Anything priced well
-below Discogs' suggested price for its condition is sent to Telegram.
+Hourly Discogs deal-finder for First Press, with alerts on Telegram.
 
-## How it decides
+## What it does every hour
 
-A listing is flagged when all of these are true (defaults in `finder.py`):
+1. **Watched sellers.** Reads each seller's new listings (their whole shop on
+   the first pass) and compares every listing with Discogs' suggested price
+   for its grade.
+2. **Your records.** Price-checks a rotating slice of the records you stock
+   or have sold on Discogs, looking for unusually cheap copies of scarcer
+   titles.
+3. **Alerts.**
+   - 🔥 Instant: 70%+ below Discogs' suggested price.
+   - 📦 Batch: a seller with 20+ underpriced records gets one message listing them.
+   - 🗞 Digest at 7am UK time: everything else, ranked.
 
-- Media grade VG+ or better
-- Seller feedback 98%+ with at least 10 ratings
-- Discogs' suggested price for that grade is at least **1.5×** the asking price plus postage
-- …and at least **£6** more than price plus postage
+## What counts as a find
 
-Every candidate is re-priced in GBP by Discogs before an alert is sent.
+- Media VG+ or better, seller 98%+ with 10+ ratings
+- Ships from the UK or Europe
+- Discogs' suggested price is at least 1.5× (price + postage) and £6+ more
+- Postage defaults to £5 UK / £10 Europe when the listing doesn't say
 
-## Managing it from Telegram
+Each find shows the Discogs price, your likely shop price (what you sold or
+listed that record for, otherwise Discogs × 0.92, your typical ratio) and
+the margin at that shop price. Ranking weighs the discount, how well it fits
+the styles you stock, UK first, and seller rating.
+
+All thresholds are settings at the top of `finder.py`.
+
+## Telegram commands
 
 | Command | What it does |
 |---|---|
-| `/add seller_name` | Start watching a seller (several names at once is fine) |
-| `/remove seller_name` | Stop watching a seller |
-| `/list` | Show watched sellers |
-| `/status` | Show scan progress |
+| `/add name [name2 …]` | Start watching sellers |
+| `/remove name` | Stop watching a seller |
+| `/list` | Watched sellers |
+| `/status` | Scan progress |
+| `/digest` | Send the digest now |
 
 Commands are picked up at the next hourly run.
 
 ## Privacy
 
-This repository is public. Tokens are GitHub secrets, and the seller
-list and finds are kept in the Actions cache, never in the code or the
-logs. Run logs only show counts.
+This repository is public. Tokens are GitHub secrets; the seller list,
+finds and price data live in the Actions cache, never in the code or logs.
+Run logs show counts only.
 
-## Setup
+## Secrets
 
-Repository **Settings → Secrets and variables → Actions → New repository secret**:
-
-- `DISCOGS_TOKEN`
-- `TELEGRAM_BOT_TOKEN`
-- `TELEGRAM_CHAT_ID`
-- `SELLERS` (optional, comma-separated starting list)
+`DISCOGS_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, optional `SELLERS`
+(comma-separated starting list).

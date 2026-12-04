@@ -71,6 +71,8 @@ DIGEST_SIZE = env("DIGEST_SIZE", 30, int)
 # Want list / stock price watch (lowest copy on Discogs, any seller)
 WATCH_RATIO = env("WATCH_RATIO", 0.45, float)    # lowest copy <= 45% of VG+ suggested
 WATCH_MIN_GAP = env("WATCH_MIN_GAP", 8, float)
+WATCH_MIN_VALUE = env("WATCH_MIN_VALUE", 15, float)     # only records worth £15+ at VG+
+WATCH_MAX_FOR_SALE = env("WATCH_MAX_FOR_SALE", 25, int)  # common records: lowest copy is usually junk
 
 # Run budget (runs start hourly)
 RUN_MINUTES = env("RUN_MINUTES", 45, float)
@@ -487,8 +489,8 @@ def send_digest(state, forced=False):
         if len(finds) > DIGEST_SIZE:
             parts.append(f"…plus {len(finds) - DIGEST_SIZE} lower-ranked ones.")
     if hits:
-        parts.append("\nCheap copies of want-list / stock records (lowest price, any grade, "
-                     "check condition and seller):")
+        parts.append("\nCheap copies of records you stock or have sold (lowest price on Discogs, any grade "
+                     "or country, so check condition and seller):")
         for h in hits[:20]:
             tag = "your stock" if h["mine"] else "want list"
             parts.append(f"• {h['title']} — lowest £{h['low']:.2f} vs VG+ £{h['vgp']:.0f} "
@@ -553,7 +555,8 @@ def check_batch(state, name, info):
     """One message when a seller has BATCH_THRESHOLD+ underpriced records."""
     cutoff = time.time() - 30 * 86400
     mine = [f for f in state["finds"] if f["seller"] == name and f["t"] > cutoff]
-    if len(mine) >= BATCH_THRESHOLD and len(mine) >= info.get("batch_at", 0) + BATCH_REPEAT_STEP:
+    last = info.get("batch_at", 0)
+    if len(mine) >= BATCH_THRESHOLD and (not last or len(mine) >= last + BATCH_REPEAT_STEP):
         batch_alert(name, mine)
         info["batch_at"] = len(mine)
         for f in mine:
@@ -590,11 +593,11 @@ def watch_releases(state):
         stats = discogs(f"/marketplace/stats/{rid}", {"curr_abbr": "GBP"}) or {}
         low = (stats.get("lowest_price") or {}).get("value")
         n = stats.get("num_for_sale") or 0
-        if not low or not n:
+        if not low or not n or n > WATCH_MAX_FOR_SALE:
             continue
         # Only spend a suggestions call when the lowest price is plausibly cheap.
         vgp = suggestions(state, rid).get(VGP)
-        if not vgp or low > WATCH_RATIO * vgp or vgp - low < WATCH_MIN_GAP:
+        if not vgp or vgp < WATCH_MIN_VALUE or low > WATCH_RATIO * vgp or vgp - low < WATCH_MIN_GAP:
             continue
         recent[rid] = time.time()
         meta = discogs(f"/releases/{rid}") or {}
