@@ -55,9 +55,10 @@ MIN_SELLER_TOTAL = env("MIN_SELLER_TOTAL", 10, int)
 UK_POSTAGE = env("UK_POSTAGE", 5, float)          # when a listing gives none
 EU_POSTAGE = env("EU_POSTAGE", 10, float)
 INCLUDE_EU = env("INCLUDE_EU", "1") == "1"
+USE_WANTS = env("USE_WANTS", "0") == "1"   # want list is 23k records: off for now
 
 # Your side: what you'd charge in the shop
-SHOP_RATIO = env("SHOP_RATIO", 1.0, float)        # your price vs Discogs suggested (from your sales)
+SHOP_RATIO = env("SHOP_RATIO", 0.92, float)       # your Discogs prices are ~0.92x suggested (220-listing sample, Dec 2026)
 
 # Alerting
 INSTANT_DISCOUNT = env("INSTANT_DISCOUNT", 0.7, float)  # 70%+ below suggested -> instant alert
@@ -245,8 +246,8 @@ def handle_commands(state):
             lines = [f"{s}: {len(v['seen'])} checked" + ("" if v["swept"] else " (first scan in progress)")
                      for s, v in sorted(sellers.items())]
             p = state["profile"]
-            lines.append(f"\nWant list: {len(p.get('wants', []))} records, "
-                         f"{state['watch'].get('cursor', 0)} price-checked this cycle")
+            lines.append(f"\nYour records price-checked this cycle: {state['watch'].get('cursor', 0)} "
+                         f"of {len(p.get('prices', {}))}")
             lines.append(f"Waiting for the digest: {len(pending_finds(state))} finds, "
                          f"{len(state['watch_hits'])} cheap copies")
             say("\n".join(lines))
@@ -263,7 +264,8 @@ def refresh_profile(state):
     if time.time() - p.get("t", 0) < PROFILE_REFRESH_DAYS * 86400:
         return
     wants, styles = [], Counter()
-    for w in pages(f"/users/{DISCOGS_USER}/wants", "wants", max_pages=PROFILE_MAX_PAGES):
+    want_pages = pages(f"/users/{DISCOGS_USER}/wants", "wants", max_pages=PROFILE_MAX_PAGES) if USE_WANTS else []
+    for w in want_pages:
         wants.append(w["id"])
         info = w.get("basic_information") or {}
         for s in (info.get("styles") or []) + (info.get("genres") or []):
@@ -276,14 +278,22 @@ def refresh_profile(state):
             prices[str(item["release"]["id"])] = {"p": item["price"]["value"], "how": "sold for"}
     if not wants and not prices:
         return  # Discogs hiccup; keep the old profile
-    total = sum(styles.values()) or 1
-    p.update({
-        "t": time.time(),
-        "wants": wants,
-        "styles": {s: round(c / total, 5) for s, c in styles.most_common(300)},
-        "prices": prices,
-    })
+    p.update({"t": time.time(), "wants": wants, "want_styles": dict(styles.most_common(300)),
+              "prices": prices})
     state["watch"]["cursor"] = 0
+
+
+def rebuild_styles(state):
+    """Style weights from your want list plus the records you stock and sell."""
+    p = state["profile"]
+    styles = Counter(p.get("want_styles", {}))
+    for rid in p.get("prices", {}):
+        meta = state["releases"].get(rid)
+        if meta:
+            for s in meta["styles"] + meta["genres"]:
+                styles[s] += 3  # your own records count more than wants
+    total = sum(styles.values()) or 1
+    p["styles"] = {s: round(c / total, 5) for s, c in styles.most_common(300)}
 
 
 def fit(state, release_id):
@@ -555,7 +565,8 @@ def watch_releases(state):
     """Price-check a rotating slice of your stock/sold records and want list."""
     p = state["profile"]
     mine = list(p.get("prices", {}).keys())
-    ids = mine + [str(w) for w in p.get("wants", []) if str(w) not in p.get("prices", {})]
+    ids = mine + ([str(w) for w in p.get("wants", []) if str(w) not in p.get("prices", {})]
+                  if USE_WANTS else [])
     if not ids:
         return
     w = state["watch"]
@@ -572,6 +583,8 @@ def watch_releases(state):
             break
         rid = ids[i]
         w["cursor"] = i + 1
+        if rid in mine_set:
+            release_meta(state, rid)  # one-off, builds your style profile
         if rid in recent:
             continue
         stats = discogs(f"/marketplace/stats/{rid}", {"curr_abbr": "GBP"}) or {}
@@ -643,6 +656,7 @@ def main():
             save_state(state)
             handle_commands(state)
         watch_releases(state)
+        rebuild_styles(state)
         handle_commands(state)
         send_digest(state)
     finally:
