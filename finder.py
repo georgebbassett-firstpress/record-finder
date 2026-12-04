@@ -81,6 +81,7 @@ WATCH_MAX_FOR_SALE = env("WATCH_MAX_FOR_SALE", 25, int)  # common records: lowes
 # Run budget (runs start hourly)
 RUN_MINUTES = env("RUN_MINUTES", 45, float)
 SELLER_MINUTES = env("SELLER_MINUTES", 28, float)  # sellers first, then the want list watch
+PER_SELLER_MINUTES = env("PER_SELLER_MINUTES", 6, float)  # so one huge shop can't hog a run
 BIG_SELLER = env("BIG_SELLER", 5000, int)        # shops bigger than this: newest stock only
 BIG_SELLER_BACKLOG_PAGES = env("BIG_SELLER_BACKLOG_PAGES", 10, int)  # ...plus their newest 1,000 listings
 PROFILE_REFRESH_DAYS = 7
@@ -524,7 +525,8 @@ def scan_seller(state, name, info, run):
     """
     seen = set(info["seen"])
     page = info.get("page", 1) if not info["swept"] else 1
-    while minutes() < SELLER_MINUTES:
+    t0 = minutes()
+    while minutes() < SELLER_MINUTES and minutes() - t0 < PER_SELLER_MINUTES:
         data = discogs(f"/users/{urllib.parse.quote(name)}/inventory",
                        {"sort": "listed", "sort_order": "desc", "per_page": 100, "page": page})
         if not data or not data.get("listings"):
