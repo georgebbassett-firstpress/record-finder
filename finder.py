@@ -80,10 +80,21 @@ WATCH_MAX_FOR_SALE = env("WATCH_MAX_FOR_SALE", 25, int)  # common records: lowes
 
 # Run budget (runs start hourly)
 RUN_MINUTES = env("RUN_MINUTES", 45, float)
-SELLER_MINUTES = env("SELLER_MINUTES", 28, float)  # sellers first, then the want list watch
 PER_SELLER_MINUTES = env("PER_SELLER_MINUTES", 6, float)  # so one huge shop can't hog a run
 BIG_SELLER = env("BIG_SELLER", 5000, int)        # shops bigger than this: newest stock only
 BIG_SELLER_BACKLOG_PAGES = env("BIG_SELLER_BACKLOG_PAGES", 10, int)  # ...plus their newest 1,000 listings
+# Seller pool
+POOL_TARGET = env("POOL_TARGET", 1000, int)              # discovered sellers to keep
+MIN_STOCK = env("MIN_STOCK", 150, int)                   # discovered sellers need 150+ for sale
+MIN_SELLER_TOTAL_FOUND = env("MIN_SELLER_TOTAL_FOUND", 50, int)  # ...and 50+ ratings
+EU_SHARE = env("EU_SHARE", 0.3, float)                   # at most 30% of the pool in Europe
+RETIRE_AFTER_SCANS = env("RETIRE_AFTER_SCANS", 4, int)   # 4 weekly checks with no finds -> retired
+PROMOTE_FINDS = env("PROMOTE_FINDS", 3, int)             # 3+ finds in 30 days -> checked daily
+FOUND_BACKLOG_PAGES = env("FOUND_BACKLOG_PAGES", 3, int) # first visit: newest 300 listings
+DISCOVERY_SPAN = env("DISCOVERY_SPAN", 20_000_000, int)  # sample from roughly the last few weeks of listings
+MINE_MINUTES = env("MINE_MINUTES", 14, float)            # run timeline (minutes from start)
+FOUND_MINUTES = env("FOUND_MINUTES", 30, float)
+DISCOVERY_MINUTES = env("DISCOVERY_MINUTES", 37, float)
 PROFILE_REFRESH_DAYS = 7
 PROFILE_MAX_PAGES = env("PROFILE_MAX_PAGES", 10_000, int)  # testing only
 SUGGESTION_TTL_DAYS = 14
@@ -237,7 +248,8 @@ def handle_commands(state):
                 if not user:
                     say(f"Couldn't find a Discogs user called {name}.")
                 elif user["username"] in sellers:
-                    say(f"Already watching {user['username']}.")
+                    sellers[user["username"]]["src"] = "mine"
+                    say(f"Already watching {user['username']} - now checked every hour.")
                 else:
                     sellers[user["username"]] = new_seller()
                     say(f"Now watching {user['username']} ({user.get('num_for_sale', '?')} for sale). "
@@ -251,10 +263,20 @@ def handle_commands(state):
             else:
                 say(f"I wasn't watching {arg}.")
         elif cmd == "/list":
-            say("Watching:\n" + ("\n".join(sorted(sellers)) or "nobody yet - send /add <seller>"))
+            mine = sorted(n for n, v in sellers.items() if v["src"] == "mine")
+            say("Your sellers:\n" + ("\n".join(mine) or "none yet") +
+                f"\n\nPlus {len(sellers) - len(mine)} discovered sellers (see /status).")
         elif cmd == "/status":
-            lines = [f"{s}: {len(v['seen'])} checked" + ("" if v["swept"] else " (first scan in progress)")
-                     for s, v in sorted(sellers.items())]
+            mine = {n: v for n, v in sellers.items() if v["src"] == "mine"}
+            found = {n: v for n, v in sellers.items() if v["src"] == "found"}
+            lines = [f"Your sellers ({len(mine)}, checked hourly):"]
+            lines += [f"  {n}: {v.get('finds', 0)} finds" + ("" if v["swept"] else " (first scan in progress)")
+                      for n, v in sorted(mine.items())]
+            best = sorted(found.items(), key=lambda kv: -kv[1].get("finds", 0))[:10]
+            lines.append(f"\nDiscovered sellers: {len(found)} of {POOL_TARGET} target, "
+                         f"{sum(promoted(v) for v in found.values())} promoted to daily, "
+                         f"{len(state.get('retired', {}))} retired")
+            lines += [f"  {n}: {v.get('finds', 0)} finds" for n, v in best if v.get("finds")]
             p = state["profile"]
             lines.append(f"\nYour records price-checked this cycle: {state['watch'].get('cursor', 0)} "
                          f"of {len(p.get('prices', {}))}")
@@ -511,56 +533,82 @@ def send_digest(state, forced=False):
     state["watch_hits"] = []
 
 
-# ---------------------------------------------------------------- seller scanning
-def new_seller():
-    return {"seen": [], "swept": False, "page": 1, "batch_at": 0}
+# ---------------------------------------------------------------- seller pool
+# Two kinds of seller:
+#   "mine"  - sellers you added (or bought from). Checked every hour, never retired.
+#   "found" - sellers the finder discovered itself. Split into 7 groups, one group
+#             checked per day, so the whole pool is covered each week. Sellers that
+#             produce finds are promoted to daily checks; ones that produce nothing
+#             for RETIRE_AFTER_SCANS weekly checks are retired to make room.
+def new_seller(src="mine"):
+    return {"src": src, "swept": False, "page": 1, "hwm": 0, "batch_at": 0,
+            "added": time.time(), "scans": 0, "finds": 0, "last": 0, "recent": []}
 
 
-def scan_seller(state, name, info, run):
+def group_of(name):
+    return int(hashlib.md5(name.lower().encode()).hexdigest(), 16) % 7
+
+
+def record_find(state, run, f):
+    if f["id"] in state["_alerted"]:
+        return
+    state["_alerted"].add(f["id"])
+    state["finds"].append(f)
+    run["finds"] += 1
+    info = state["sellers"].get(f["seller"])
+    if info:
+        info["finds"] = info.get("finds", 0) + 1
+        info.setdefault("recent", []).append(f["t"])
+    if (f["markup"] >= INSTANT_MARKUP and f["margin"] >= INSTANT_PROFIT
+            and run["instant"] < MAX_INSTANT_PER_RUN):
+        f["sent"] = "instant"
+        run["instant"] += 1
+        instant_alert(f)
+
+
+def scan_seller(state, name, info, run, deadline):
     """Check a seller's listings, newest first.
 
-    Until a seller's first full sweep is finished we work through every page,
-    resuming where the last run stopped. After that each run only reads new
-    listings until it reaches ones already checked.
+    First visit: work through their stock (all of it for your own sellers with
+    up to BIG_SELLER listings, otherwise the newest few pages), resuming across
+    runs. After that: only listings newer than the last one we saw.
     """
-    seen = set(info["seen"])
-    page = info.get("page", 1) if not info["swept"] else 1
     t0 = minutes()
-    while minutes() < SELLER_MINUTES and minutes() - t0 < PER_SELLER_MINUTES:
+    old_hwm = info.get("hwm", 0)
+    page = info.get("page", 1) if not info["swept"] else 1
+    backlog = BIG_SELLER_BACKLOG_PAGES if info["src"] == "mine" else FOUND_BACKLOG_PAGES
+    while minutes() < deadline and minutes() - t0 < PER_SELLER_MINUTES:
         data = discogs(f"/users/{urllib.parse.quote(name)}/inventory",
                        {"sort": "listed", "sort_order": "desc", "per_page": 100, "page": page})
         if not data or not data.get("listings"):
             info["swept"], info["page"] = True, 1
             break
-        if not info["swept"] and page == 1 and data["pagination"]["items"] > BIG_SELLER:
-            info["big"] = True  # huge shop: check its newest stock, then only new listings
-        new = [l for l in data["listings"] if l["id"] not in seen]
-        for listing in new:
-            if minutes() >= SELLER_MINUTES:
+        items = data["pagination"]["items"]
+        if page == 1:
+            info["hwm"] = max(info.get("hwm", 0), max(l["id"] for l in data["listings"]))
+            state["max_listing"] = max(state.get("max_listing", 0), info["hwm"])
+        listings = data["listings"] if not info["swept"] else [l for l in data["listings"] if l["id"] > old_hwm]
+        for listing in listings:
+            if minutes() >= deadline:
                 break
             f = evaluate(state, listing)
-            seen.add(listing["id"])
             run["checked"] += 1
-            if f and f["id"] not in state["_alerted"]:
-                state["_alerted"].add(f["id"])
-                state["finds"].append(f)
-                run["finds"] += 1
-                if (f["markup"] >= INSTANT_MARKUP and f["margin"] >= INSTANT_PROFIT
-                        and run["instant"] < MAX_INSTANT_PER_RUN):
-                    f["sent"] = "instant"
-                    run["instant"] += 1
-                    instant_alert(f)
-        if minutes() >= SELLER_MINUTES:
+            if f:
+                record_find(state, run, f)
+        if minutes() >= deadline:
             break
-        if info["swept"] and not new:
-            break  # caught up with older, already-checked stock
-        if page >= data["pagination"]["pages"] or (info.get("big") and page >= BIG_SELLER_BACKLOG_PAGES):
+        if info["swept"] and len(listings) < len(data["listings"]):
+            break  # reached stock we'd already checked
+        limit = data["pagination"]["pages"]
+        if info["src"] != "mine" or items > BIG_SELLER:
+            limit = min(limit, backlog)
+        if page >= limit:
             info["swept"], info["page"] = True, 1
             break
         page += 1
         if not info["swept"]:
             info["page"] = page
-    info["seen"] = sorted(seen)[-20000:]
+    info["last"] = time.time()
     check_batch(state, name, info)
 
 
@@ -574,6 +622,93 @@ def check_batch(state, name, info):
         info["batch_at"] = len(mine)
         for f in mine:
             f["sent"] = f.get("sent") or "batch"
+
+
+def promoted(info):
+    month = time.time() - 30 * 86400
+    return sum(1 for t in info.get("recent", []) if t > month) >= PROMOTE_FINDS
+
+
+def due_found_sellers(state):
+    """Discovered sellers to check today: today's group, plus promoted ones."""
+    today = datetime.now(UK_TZ)
+    start_of_day = today.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    due = []
+    for name, info in state["sellers"].items():
+        if info["src"] != "found" or info.get("last", 0) >= start_of_day:
+            continue
+        if group_of(name) == today.weekday() or promoted(info) or not info["swept"]:
+            due.append(name)
+    # promoted first, then never-checked, then the rest
+    due.sort(key=lambda n: (not promoted(state["sellers"][n]), state["sellers"][n]["swept"]))
+    return due
+
+
+def retire_idle(state):
+    """Drop discovered sellers that never turn anything up, to make room for new ones."""
+    retired = state.setdefault("retired", {})
+    for name, info in list(state["sellers"].items()):
+        if info["src"] == "found" and info.get("scans", 0) >= RETIRE_AFTER_SCANS and info.get("finds", 0) == 0:
+            del state["sellers"][name]
+            retired[name] = time.time()
+    cutoff = time.time() - 120 * 86400  # give retired sellers another go after ~4 months
+    for name in [n for n, t in retired.items() if t < cutoff]:
+        del retired[name]
+
+
+def discover_sellers(state, deadline):
+    """Find new sellers by sampling recent listings through the official API.
+
+    Picks random recent listing IDs and looks them up. Live listings tell us
+    the seller, where they ship from and their rating; good UK/EU shops with
+    enough stock join the pool. Busy sellers list more, so they turn up more.
+    """
+    found = [n for n, i in state["sellers"].items() if i["src"] == "found"]
+    if len(found) >= POOL_TARGET:
+        return
+    top = state.get("max_listing", 0)
+    if not top:
+        return
+    retired = state.setdefault("retired", {})
+    rejected = state.setdefault("rejected", {})
+    eu = sum(1 for n in found if state["sellers"][n].get("region") == "EU")
+    added = 0
+    rng = __import__("random").Random()
+    while minutes() < deadline and len(found) + added < POOL_TARGET:
+        lid = top - rng.randint(0, DISCOVERY_SPAN) + rng.randint(0, 50_000)
+        d = discogs(f"/marketplace/listings/{lid}")
+        if not d or d.get("status") != "For Sale":
+            continue
+        state["max_listing"] = max(state["max_listing"], d["id"])
+        seller = d.get("seller") or {}
+        name = seller.get("username")
+        if not name or name in state["sellers"] or name in retired or name in rejected:
+            continue
+        stats = seller.get("stats") or {}
+        where = region(d.get("ships_from"))
+        try:
+            ok = (where and float(stats.get("rating") or 0) >= MIN_SELLER_RATING
+                  and int(stats.get("total") or 0) >= MIN_SELLER_TOTAL_FOUND)
+        except ValueError:
+            ok = False
+        if ok and where == "EU" and eu >= EU_SHARE * POOL_TARGET:
+            ok = False
+        if ok:
+            user = discogs(f"/users/{urllib.parse.quote(name)}") or {}
+            ok = (user.get("num_for_sale") or 0) >= MIN_STOCK
+        if not ok:
+            rejected[name] = time.time()
+            continue
+        info = new_seller("found")
+        info["region"] = where
+        state["sellers"][name] = info
+        added += 1
+        eu += where == "EU"
+    if len(rejected) > 50_000:
+        state["rejected"] = dict(sorted(rejected.items(), key=lambda kv: kv[1])[-30_000:])
+    state.setdefault("discovered_total", 0)
+    state["discovered_total"] += added
+    return added
 
 
 # ---------------------------------------------------------------- want list / stock watch
@@ -657,7 +792,12 @@ def load_state():
         if s not in removed:
             state["sellers"].setdefault(s, new_seller())
     for info in state["sellers"].values():
-        info.setdefault("batch_at", 0)
+        base = new_seller(info.get("src", "mine"))
+        if "seen" in info:  # migrate from the per-listing list to a high-water mark
+            info["hwm"] = max(info["seen"], default=0)
+            del info["seen"]
+        for k, v in base.items():
+            info.setdefault(k, v)
     state["_alerted"] = {f["id"] for f in state["finds"]} | set(state.pop("alerted", []))
     state["_want_set"] = set(state["profile"].get("wants", []))
     return state
@@ -680,22 +820,37 @@ def save_state(state):
 
 def main():
     state = load_state()
-    run = {"checked": 0, "finds": 0, "instant": 0}
+    run = {"checked": 0, "finds": 0, "instant": 0, "found_scanned": 0, "discovered": 0}
     try:
         handle_commands(state)
         refresh_profile(state)
         state["_want_set"] = set(state["profile"].get("wants", []))
         save_state(state)
-        # Sellers already swept go first so new stock is checked quickly.
-        order = sorted(state["sellers"].items(), key=lambda kv: not kv[1]["swept"])
-        for name, info in order:
-            if minutes() >= SELLER_MINUTES:
+        # 1. Your sellers, every hour (already-swept first so new stock is quick).
+        mine = sorted((n for n, i in state["sellers"].items() if i["src"] == "mine"),
+                      key=lambda n: state["sellers"][n]["swept"] is False)
+        for name in mine:
+            if minutes() >= MINE_MINUTES:
                 break
-            if name not in state["sellers"]:
-                continue
-            scan_seller(state, name, info, run)
+            scan_seller(state, name, state["sellers"][name], run, MINE_MINUTES)
             save_state(state)
-            handle_commands(state)
+        handle_commands(state)
+        # 2. Today's slice of discovered sellers.
+        for name in due_found_sellers(state):
+            if minutes() >= FOUND_MINUTES:
+                break
+            info = state["sellers"][name]
+            scan_seller(state, name, info, run, FOUND_MINUTES)
+            if info["swept"]:
+                info["scans"] = info.get("scans", 0) + 1
+                run["found_scanned"] += 1
+            save_state(state)
+        retire_idle(state)
+        # 3. Grow the pool towards POOL_TARGET.
+        run["discovered"] = discover_sellers(state, DISCOVERY_MINUTES) or 0
+        save_state(state)
+        handle_commands(state)
+        # 4. Price-check your own records with what's left.
         watch_releases(state)
         rebuild_styles(state)
         handle_commands(state)
@@ -703,7 +858,8 @@ def main():
     finally:
         save_state(state)
     # Counts only: the run log is public.
-    log(f"sellers={len(state['sellers'])} checked={run['checked']} finds={run['finds']} "
+    log(f"sellers={len(state['sellers'])} found_scanned={run['found_scanned']} "
+        f"discovered={run['discovered']} checked={run['checked']} finds={run['finds']} "
         f"instant={run['instant']} watch_hits={len(state['watch_hits'])} "
         f"calls={CALLS['discogs']} minutes={minutes():.1f}")
 

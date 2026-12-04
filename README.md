@@ -15,6 +15,16 @@ Hourly Discogs deal-finder for First Press, with alerts on Telegram.
    - 📦 Batch: a seller with 20+ underpriced records gets one message listing them.
    - 🗞 Digest at 7am UK time: everything else, ranked.
 
+## The seller pool
+
+- **Your sellers** (added by you or from your purchase history): checked every hour.
+- **Discovered sellers**: the finder samples recent Discogs listings through the
+  official API to find active UK/EU shops (98%+ rating, 50+ ratings, 150+ for sale),
+  growing towards 1,000 sellers (max 30% Europe). They're split into 7 groups,
+  one group checked per day, so the whole pool is covered every week.
+- Sellers with 3+ finds in 30 days are promoted to daily checks. Discovered
+  sellers with nothing after 4 weekly checks are retired, freeing a slot.
+
 ## What counts as a find
 
 - Media VG+ or better, seller 98%+ with 10+ ratings
