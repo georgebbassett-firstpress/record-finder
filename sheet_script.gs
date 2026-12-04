@@ -50,7 +50,7 @@ function rebuildBySeller(ss, finds) {
   const rows = [], bold = [];
   sellers.forEach(s => {
     const g = groups[s].sort((a, b) => b[13] - a[13]);
-    const cost = g.reduce((t, r) => t + r[7], 0), margin = g.reduce((t, r) => t + r[13], 0);
+    const cost = g.reduce((t, r) => t + r[9], 0), margin = g.reduce((t, r) => t + r[13], 0);
     bold.push(rows.length + 1);
     rows.push([s + '  (' + g[0][2] + ', ' + g[0][3] + ')', g.length + ' records',
                'Cost £' + cost.toFixed(2), 'Margin £' + margin.toFixed(0),
