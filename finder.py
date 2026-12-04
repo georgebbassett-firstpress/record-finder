@@ -45,6 +45,7 @@ DISCOGS_TOKEN = os.environ["DISCOGS_TOKEN"]
 DISCOGS_USER = env("DISCOGS_USER", "firstpressbrighton")
 TG_TOKEN = env("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = env("TELEGRAM_CHAT_ID", "")
+SHEET_WEBHOOK = env("SHEET_WEBHOOK", "")  # Google Apps Script web app (see sheet_script.gs)
 SEED_SELLERS = [s.strip() for s in env("SELLERS", "").split(",") if s.strip()]
 
 # A find = your likely shop price is at least 1.5x what it costs you (price + postage),
@@ -471,6 +472,26 @@ def score(discount, fit_, where, stats):
     return round(s, 1)
 
 
+# ---------------------------------------------------------------- google sheet
+def log_to_sheet(state):
+    """Send finds not yet in the sheet. Apps Script dedupes on listing id."""
+    if not SHEET_WEBHOOK or DRY_RUN:
+        return
+    todo = [f for f in state["finds"] if not f.get("logged")]
+    for i in range(0, len(todo), 200):
+        batch = todo[i:i + 200]
+        req = urllib.request.Request(SHEET_WEBHOOK, data=json.dumps({"finds": batch}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                r.read()
+            for f in batch:
+                f["logged"] = True
+        except Exception as e:
+            log(f"sheet update failed: {type(e).__name__}")
+            return
+
+
 # ---------------------------------------------------------------- messages
 def flag(f):
     return "🇬🇧" if f["region"] == "UK" else "🇪🇺"
@@ -866,6 +887,7 @@ def main():
         rebuild_styles(state)
         handle_commands(state)
         send_digest(state)
+        log_to_sheet(state)
     finally:
         save_state(state)
     # Counts only: the run log is public.
