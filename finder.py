@@ -22,6 +22,8 @@ Telegram commands (send them to your bot):
   /help                 show these commands
 """
 
+import base64
+import hashlib
 import html
 import json
 import os
@@ -45,10 +47,11 @@ TG_TOKEN = env("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = env("TELEGRAM_CHAT_ID", "")
 SEED_SELLERS = [s.strip() for s in env("SELLERS", "").split(",") if s.strip()]
 
-# Spotting a deal (against Discogs' suggested price for the listing's grade)
-MIN_MARKUP = env("MIN_MARKUP", 1.5, float)        # UK: suggested >= 1.5x (price + postage)
+# A find = your likely shop price is at least 1.5x what it costs you (price + postage),
+# i.e. your 50% markup rule, and leaves at least £6.
+MIN_MARKUP = env("MIN_MARKUP", 1.5, float)
 MIN_MARKUP_EU = env("MIN_MARKUP_EU", 1.5, float)  # Europe: same bar as UK
-MIN_GAP = env("MIN_GAP", 6, float)                # and at least £6 below suggested
+MIN_GAP = env("MIN_GAP", 6, float)
 MIN_CONDITION = env("MIN_CONDITION", "VG+")
 MIN_SELLER_RATING = env("MIN_SELLER_RATING", 98, float)
 MIN_SELLER_TOTAL = env("MIN_SELLER_TOTAL", 10, int)
@@ -61,7 +64,8 @@ USE_WANTS = env("USE_WANTS", "0") == "1"   # want list is 23k records: off for n
 SHOP_RATIO = env("SHOP_RATIO", 0.92, float)       # your Discogs prices are ~0.92x suggested (220-listing sample, Dec 2026)
 
 # Alerting
-INSTANT_DISCOUNT = env("INSTANT_DISCOUNT", 0.7, float)  # 70%+ below suggested -> instant alert
+INSTANT_MARKUP = env("INSTANT_MARKUP", 2.0, float)      # instant alert: doubles your money...
+INSTANT_PROFIT = env("INSTANT_PROFIT", 15, float)       # ...and makes £15+
 MAX_INSTANT_PER_RUN = env("MAX_INSTANT_PER_RUN", 8, int)
 BATCH_THRESHOLD = env("BATCH_THRESHOLD", 20, int)       # seller with 20+ underpriced -> batch alert
 BATCH_REPEAT_STEP = env("BATCH_REPEAT_STEP", 10, int)   # re-alert after 10 more
@@ -241,6 +245,7 @@ def handle_commands(state):
             match = next((s for s in sellers if s.lower() == arg.strip("@").lower()), None)
             if match:
                 del sellers[match]
+                state.setdefault("removed", []).append(match)
                 say(f"Stopped watching {match}.")
             else:
                 say(f"I wasn't watching {arg}.")
@@ -378,7 +383,8 @@ def evaluate(state, listing):
     market = suggestions(state, rid).get(listing["condition"])
     if not market:
         return None
-    if market < need * (price + post) * 0.9 or market - (price + post) < MIN_GAP * 0.9:
+    shop, how = shop_price(state, rid, market)
+    if shop < need * (price + post) * 0.9 or shop - (price + post) < MIN_GAP * 0.9:
         return None  # not close: skip the exact re-price
 
     exact = discogs(f"/marketplace/listings/{listing['id']}", {"curr_abbr": "GBP"})
@@ -387,11 +393,10 @@ def evaluate(state, listing):
     price = exact["price"]["value"]
     post = (exact.get("shipping_price") or {}).get("value") or default_post
     cost = price + post
-    if market < need * cost or market - cost < MIN_GAP:
+    if shop < need * cost or shop - cost < MIN_GAP:
         return None
 
     discount = 1 - cost / market
-    shop, how = shop_price(state, rid, market)
     f = fit(state, rid)
     rel = listing["release"]
     return {
@@ -407,6 +412,7 @@ def evaluate(state, listing):
         "shop": shop,
         "shop_how": how,
         "margin": round(shop - cost, 2),
+        "markup": round(shop / cost, 2),
         "fit": f,
         "want": rid in state["_want_set"],
         "region": where,
@@ -441,7 +447,7 @@ def find_line(f, short=False):
     line = (f"{star}{f['title']} [{f['media']}/{f['sleeve']}]\n"
             f"   £{f['price']:.2f}+£{f['post']:.0f} post · Discogs £{f['market']:.0f} "
             f"(-{f['discount']:.0%}) · your shop £{f['shop']:.0f} {f['shop_how']} → "
-            f"margin £{f['margin']:.0f}")
+            f"margin £{f['margin']:.0f} ({f['markup']:.1f}×)")
     if not short:
         line += f"\n   https://www.discogs.com/sell/item/{f['id']}"
     return line
@@ -537,7 +543,8 @@ def scan_seller(state, name, info, run):
                 state["_alerted"].add(f["id"])
                 state["finds"].append(f)
                 run["finds"] += 1
-                if f["discount"] >= INSTANT_DISCOUNT and run["instant"] < MAX_INSTANT_PER_RUN:
+                if (f["markup"] >= INSTANT_MARKUP and f["margin"] >= INSTANT_PROFIT
+                        and run["instant"] < MAX_INSTANT_PER_RUN):
                     f["sent"] = "instant"
                     run["instant"] += 1
                     instant_alert(f)
@@ -611,6 +618,29 @@ def watch_releases(state):
 
 
 # ---------------------------------------------------------------- state
+def _keystream(key, n):
+    out, i = b"", 0
+    while len(out) < n:
+        out += hashlib.sha256(f"{key}:{i}".encode()).digest()
+        i += 1
+    return out[:n]
+
+
+def read_seller_file(path="sellers.enc"):
+    """Seller list added from Claude chats. Scrambled with the Discogs token so the
+    public repo doesn't reveal it."""
+    try:
+        raw = base64.b64decode(open(path).read())
+    except FileNotFoundError:
+        return []
+    data = bytes(a ^ b for a, b in zip(raw, _keystream(DISCOGS_TOKEN, len(raw))))
+    try:
+        return json.loads(data)
+    except ValueError:
+        log("sellers.enc unreadable")
+        return []
+
+
 def load_state():
     try:
         with open(STATE_FILE) as f:
@@ -620,8 +650,10 @@ def load_state():
     for k, v in {"sellers": {}, "suggestions": {}, "releases": {}, "finds": [], "watch_hits": [],
                  "profile": {}, "watch": {}, "tg_offset": 0}.items():
         state.setdefault(k, v)
-    for s in SEED_SELLERS:
-        state["sellers"].setdefault(s, new_seller())
+    removed = set(state.setdefault("removed", []))
+    for s in SEED_SELLERS + read_seller_file():
+        if s not in removed:
+            state["sellers"].setdefault(s, new_seller())
     for info in state["sellers"].values():
         info.setdefault("batch_at", 0)
     state["_alerted"] = {f["id"] for f in state["finds"]} | set(state.pop("alerted", []))
