@@ -48,16 +48,19 @@ TG_CHAT = env("TELEGRAM_CHAT_ID", "")
 SHEET_WEBHOOK = env("SHEET_WEBHOOK", "")  # Google Apps Script web app (see sheet_script.gs)
 SEED_SELLERS = [s.strip() for s in env("SELLERS", "").split(",") if s.strip()]
 
-# A find = your likely shop price is at least 1.5x what it costs you (price + postage),
-# i.e. your 50% markup rule, and leaves at least £6.
-MIN_MARKUP = env("MIN_MARKUP", 1.5, float)
-MIN_MARKUP_EU = env("MIN_MARKUP_EU", 1.5, float)  # Europe: same bar as UK
-MIN_GAP = env("MIN_GAP", 6, float)
 MIN_CONDITION = env("MIN_CONDITION", "VG+")
 MIN_SELLER_RATING = env("MIN_SELLER_RATING", 98, float)
 MIN_SELLER_TOTAL = env("MIN_SELLER_TOTAL", 10, int)
 VINYL_ONLY = env("VINYL_ONLY", "1") == "1"
-MAX_PRICE = env("MAX_PRICE", 60, float)            # skip records costing more than this
+# Budget: a sliding scale on the record's price (postage excluded) vs Discogs' suggested price.
+#   £5 or less: 40% below Discogs is enough; rising steadily to 60% below at £20.
+#   £20-£60: only "crazy" underprices, 80%+ below. Nothing over £60.
+SCALE_LOW_PRICE = env("SCALE_LOW_PRICE", 5, float)
+SCALE_LOW_OFF = env("SCALE_LOW_OFF", 0.40, float)
+BUDGET_PRICE = env("BUDGET_PRICE", 20, float)
+BUDGET_OFF = env("BUDGET_OFF", 0.60, float)
+OVER_BUDGET_OFF = env("OVER_BUDGET_OFF", 0.80, float)
+MAX_PRICE = env("MAX_PRICE", 60, float)            # hard ceiling
 UK_POSTAGE = env("UK_POSTAGE", 5, float)          # when a listing gives none
 EU_POSTAGE = env("EU_POSTAGE", 10, float)
 INCLUDE_EU = env("INCLUDE_EU", "1") == "1"
@@ -67,8 +70,8 @@ USE_WANTS = env("USE_WANTS", "0") == "1"   # want list is 23k records: off for n
 SHOP_RATIO = env("SHOP_RATIO", 0.92, float)       # your Discogs prices are ~0.92x suggested (220-listing sample, Dec 2026)
 
 # Alerting
-INSTANT_MARKUP = env("INSTANT_MARKUP", 2.0, float)      # instant alert: doubles your money...
-INSTANT_PROFIT = env("INSTANT_PROFIT", 15, float)       # ...and makes £15+
+INSTANT_OFF = env("INSTANT_OFF", 0.70, float)           # instant alert: 70%+ below Discogs...
+INSTANT_MIN_GAP = env("INSTANT_MIN_GAP", 10, float)     # ...and £10+ under it
 MAX_INSTANT_PER_RUN = env("MAX_INSTANT_PER_RUN", 8, int)
 BATCH_THRESHOLD = env("BATCH_THRESHOLD", 20, int)       # seller with 20+ underpriced -> batch alert
 BATCH_REPEAT_STEP = env("BATCH_REPEAT_STEP", 10, int)   # re-alert after 10 more
@@ -385,6 +388,23 @@ def shop_price(state, release_id, market):
     return round(market * SHOP_RATIO, 2), "est."
 
 
+def needed_discount(price):
+    """How far below Discogs a record must be, given its price (the sliding scale)."""
+    if price > MAX_PRICE:
+        return None
+    if price > BUDGET_PRICE:
+        return OVER_BUDGET_OFF
+    if price <= SCALE_LOW_PRICE:
+        return SCALE_LOW_OFF
+    step = (price - SCALE_LOW_PRICE) / (BUDGET_PRICE - SCALE_LOW_PRICE)
+    return SCALE_LOW_OFF + step * (BUDGET_OFF - SCALE_LOW_OFF)
+
+
+def worth_it(price, market, slack=0.0):
+    need = needed_discount(price)
+    return need is not None and market > 0 and 1 - price / market >= need - slack
+
+
 def is_vinyl(fmt):
     """Discogs format strings: 'LP, Album', '7", Single', '2xLP + 2xCD', 'CD, Album'..."""
     parts = [p.strip() for p in (fmt or "").split("+")]
@@ -409,7 +429,6 @@ def evaluate(state, listing):
     except ValueError:
         return None
 
-    need = MIN_MARKUP if where == "UK" else MIN_MARKUP_EU
     default_post = UK_POSTAGE if where == "UK" else EU_POSTAGE
     price = rough_gbp(listing.get("price"))
     if price is None or price > MAX_PRICE * 1.15:
@@ -421,7 +440,7 @@ def evaluate(state, listing):
     if not market:
         return None
     shop, how = shop_price(state, rid, market)
-    if shop < need * (price + post) * 0.9 or shop - (price + post) < MIN_GAP * 0.9:
+    if not worth_it(price, market, slack=0.05):
         return None  # not close: skip the exact re-price
 
     exact = discogs(f"/marketplace/listings/{listing['id']}", {"curr_abbr": "GBP"})
@@ -430,10 +449,10 @@ def evaluate(state, listing):
     price = exact["price"]["value"]
     post = (exact.get("shipping_price") or {}).get("value") or default_post
     cost = price + post
-    if price > MAX_PRICE or shop < need * cost or shop - cost < MIN_GAP:
+    if not worth_it(price, market):
         return None
 
-    discount = 1 - cost / market
+    discount = 1 - price / market
     f = fit(state, rid)
     rel = listing["release"]
     return {
@@ -593,7 +612,7 @@ def record_find(state, run, f):
     if info:
         info["finds"] = info.get("finds", 0) + 1
         info.setdefault("recent", []).append(f["t"])
-    if (f["markup"] >= INSTANT_MARKUP and f["margin"] >= INSTANT_PROFIT
+    if (f["discount"] >= INSTANT_OFF and f["market"] - f["price"] >= INSTANT_MIN_GAP
             and run["instant"] < MAX_INSTANT_PER_RUN):
         f["sent"] = "instant"
         run["instant"] += 1
