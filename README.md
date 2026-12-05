@@ -33,7 +33,8 @@ Hourly Discogs deal-finder for First Press, with alerts on Telegram.
 
 ## What counts as a find
 
-- Media VG+ or better, seller 98%+ with 10+ ratings
+- Media VG+ or better, sleeve VG+ or better (no generic sleeves), seller 98%+ with 10+ ratings
+- Vibes 2.5/10 or higher (see below)
 - Ships from the UK or Europe
 - Budget sliding scale on the record price vs Discogs' suggested price: 40% below at £5 or less, rising to 60% below at £20; £20–£60 only if 80%+ below; nothing over £60
 - Postage defaults to £5 UK / £10 Europe when the listing doesn't say
@@ -67,3 +68,17 @@ Run logs show counts only.
 
 `DISCOGS_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, optional `SELLERS`
 (comma-separated starting list).
+
+## Vibes score (0-10)
+
+How credible / cool a record is, from:
+
+- **Collector heat** (Discogs want ÷ have). Records everyone owns and nobody chases
+  score low (Cliff Richard, Foreigner ≈ 0.07); cult records score high (Can, Shuggie Otis ≈ 2).
+- **Community rating** on Discogs, shrunk towards average when few people rated it.
+- **Scene**: weights for Discogs styles (Krautrock, spiritual jazz, post-punk high;
+  easy listening, AOR, schlager low). Edit `STYLE_VIBES` in `finder.py` to taste.
+- **Last.fm** (optional, `LASTFM_KEY` secret): artist tags join the scene score, and plays per
+  listener adds a "devotion" signal: cult artists get replayed, background artists don't.
+
+Finds under 2.5 are dropped; the rest are ranked with vibes as a big factor.

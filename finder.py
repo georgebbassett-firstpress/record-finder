@@ -102,6 +102,8 @@ DISCOVERY_SPAN = env("DISCOVERY_SPAN", 20_000_000, int)  # sample from roughly t
 MINE_MINUTES = env("MINE_MINUTES", 14, float)            # run timeline (minutes from start)
 FOUND_MINUTES = env("FOUND_MINUTES", 30, float)
 DISCOVERY_MINUTES = env("DISCOVERY_MINUTES", 37, float)
+VIBES_MIN = env("VIBES_MIN", 2.5, float)       # drop finds scoring under this (out of 10)
+LASTFM_KEY = env("LASTFM_KEY", "")             # optional: adds Last.fm listener devotion + tags
 PROFILE_REFRESH_DAYS = 7
 PROFILE_MAX_PAGES = env("PROFILE_MAX_PAGES", 10_000, int)  # testing only
 SUGGESTION_TTL_DAYS = 14
@@ -116,6 +118,8 @@ SHORT = {"Mint (M)": "M", "Near Mint (NM or M-)": "NM", "Very Good Plus (VG+)": 
          "Very Good (VG)": "VG", "Good Plus (G+)": "G+", "Good (G)": "G", "Fair (F)": "F",
          "Poor (P)": "P"}
 OK_GRADES = set(GRADES[: [SHORT[g] for g in GRADES].index(MIN_CONDITION) + 1])
+MIN_SLEEVE = env("MIN_SLEEVE", "VG+")  # sleeve grade or better; generic / no cover excluded
+OK_SLEEVES = set(GRADES[: [SHORT[g] for g in GRADES].index(MIN_SLEEVE) + 1])
 VGP = "Very Good Plus (VG+)"
 
 EUROPE = {
@@ -354,11 +358,113 @@ def fit(state, release_id):
 def release_meta(state, release_id):
     cache = state["releases"]
     key = str(release_id)
-    if key not in cache:
+    if key not in cache or "have" not in cache[key]:
         r = discogs(f"/releases/{release_id}") or {}
-        cache[key] = {"styles": r.get("styles") or [], "genres": r.get("genres") or []}
+        c = r.get("community") or {}
+        artists = r.get("artists") or [{}]
+        cache[key] = {"styles": r.get("styles") or [], "genres": r.get("genres") or [],
+                      "have": c.get("have", 0), "want": c.get("want", 0),
+                      "rating": (c.get("rating") or {}).get("average", 0),
+                      "votes": (c.get("rating") or {}).get("count", 0),
+                      "artist": (artists[0].get("name") or "").split(" (")[0]}
     return cache[key]
 
+
+
+# ---------------------------------------------------------------- vibes
+# A 0-10 "credibility" score for a record. Three signals, each 0-1:
+#   heat   - Discogs collectors: how many want it vs how many already own it.
+#            Cliff Richard / Foreigner ~0.07, Dire Straits 0.28, Talking Heads 0.5,
+#            Slint 1.1, Can / Shuggie Otis 2+. Mainstream records everyone owns score low.
+#   rating - Discogs community rating, shrunk towards average when few people rated it.
+#   scene  - style/tag weights below (+ Last.fm tags when LASTFM_KEY is set).
+# With Last.fm, a fourth signal: plays per listener (devotion): cult artists get
+# replayed obsessively, background-music artists don't.
+STYLE_VIBES = {
+    # strong
+    "Krautrock": 1, "Spiritual Jazz": 1, "Free Jazz": 0.9, "Avantgarde": 0.9, "Post-Punk": 0.9,
+    "Library Music": 0.9, "Psychedelic": 0.85, "Psychedelic Rock": 0.8, "Space Rock": 0.85,
+    "Shoegaze": 0.85, "Post Rock": 0.85, "Math Rock": 0.85, "Afrobeat": 0.9, "Jazz-Funk": 0.85,
+    "Soul-Jazz": 0.85, "Modal": 0.85, "Hard Bop": 0.75, "Bossanova": 0.75, "MPB": 0.85,
+    "Tropicalia": 0.95, "Deep Funk": 0.9, "Funk": 0.7, "Soul": 0.6, "Northern Soul": 0.85,
+    "Dub": 0.85, "Roots Reggae": 0.75, "Rocksteady": 0.8, "Ska": 0.55, "Garage Rock": 0.75,
+    "Experimental": 0.8, "Industrial": 0.75, "No Wave": 0.95, "Minimal": 0.7, "Ambient": 0.7,
+    "Electro": 0.65, "Acid House": 0.7, "Deep House": 0.6, "Detroit Techno": 0.8, "Techno": 0.6,
+    "Leftfield": 0.75, "Trip Hop": 0.6, "Abstract": 0.75, "Boom Bap": 0.7, "Conscious": 0.6,
+    "Art Rock": 0.7, "Prog Rock": 0.55, "Post-Hardcore": 0.65, "Indie Rock": 0.55, "Lo-Fi": 0.75,
+    "Folk": 0.55, "Psych Folk": 0.9, "Acid Folk": 0.9, "Cosmic Disco": 0.8, "Disco": 0.55,
+    "Balearic": 0.8, "Field Recording": 0.8, "Musique Concrète": 0.9, "Contemporary Jazz": 0.55,
+    "Fusion": 0.6, "Latin Jazz": 0.7, "Afro-Cuban": 0.75, "Highlife": 0.85, "Zouk": 0.6,
+    "Punk": 0.65, "Hardcore": 0.55, "Noise": 0.7, "Drone": 0.75, "Synth-pop": 0.45, "New Wave": 0.35,
+    # neutral-ish
+    "Blues Rock": 0.0, "Classic Rock": -0.1, "Rock & Roll": 0.0, "Hard Rock": -0.05,
+    "Pop Rock": -0.3, "Folk Rock": 0.2, "Country Rock": -0.2, "Heavy Metal": 0.0, "Ballad": -0.4,
+    # weak
+    "Soft Rock": -0.6, "AOR": -0.6, "Easy Listening": -0.9, "Schlager": -1, "Light Music": -0.8,
+    "Big Band": -0.4, "Vocal": -0.4, "Musical": -0.7, "Soundtrack": 0.1, "Chanson": -0.2,
+    "Europop": -0.7, "Eurodance": -0.6, "Novelty": -0.9, "Comedy": -0.9, "Holiday": -0.9,
+    "Children's": -1, "Brass Band": -0.8, "Pipe & Drum": -1, "Polka": -1, "Country": -0.3,
+    "Religious": -0.6, "Gospel": 0.2, "Opera": -0.4, "Romantic": -0.5, "Classical": -0.2,
+    "Euro House": -0.4, "Hi NRG": -0.2, "Vaporwave": 0.2,
+}
+
+
+def lastfm_artist(state, artist):
+    """Listeners, plays and top tags for an artist from Last.fm (cached 60 days)."""
+    if not LASTFM_KEY or not artist:
+        return None
+    cache = state.setdefault("lastfm", {})
+    hit = cache.get(artist)
+    if hit and time.time() - hit["t"] < 60 * 86400:
+        return hit
+    url = "https://ws.audioscrobbler.com/2.0/?" + urllib.parse.urlencode(
+        {"method": "artist.getinfo", "artist": artist, "api_key": LASTFM_KEY, "format": "json",
+         "autocorrect": 1})
+    try:
+        time.sleep(0.25)
+        with urllib.request.urlopen(url, timeout=20) as r:
+            a = json.load(r).get("artist") or {}
+        st = a.get("stats") or {}
+        hit = {"t": time.time(), "listeners": int(st.get("listeners") or 0),
+               "plays": int(st.get("playcount") or 0),
+               "tags": [t["name"] for t in (a.get("tags") or {}).get("tag", [])][:6]}
+    except Exception:
+        hit = {"t": time.time(), "listeners": 0, "plays": 0, "tags": []}
+    cache[artist] = hit
+    return hit
+
+
+def tag_vibe(tag):
+    t = tag.lower()
+    for k, v in STYLE_VIBES.items():
+        if k.lower() == t:
+            return v
+    return None
+
+
+def vibes(state, release_id):
+    """0-10 credibility score for a release, with the parts that made it."""
+    meta = release_meta(state, release_id)
+    import math
+    have, want = meta.get("have", 0), meta.get("want", 0)
+    heat = (math.log10((want + 10) / (have + 10)) + 1.3) / 1.8
+    avg, n = meta.get("rating", 0), meta.get("votes", 0)
+    shrunk = (avg * n + 3.9 * 20) / (n + 20)
+    rating = (shrunk - 3.6) / 1.1
+    weights = [STYLE_VIBES[s] for s in meta.get("styles", []) if s in STYLE_VIBES]
+    lf = lastfm_artist(state, meta.get("artist"))
+    if lf:
+        weights += [w for w in (tag_vibe(t) for t in lf["tags"]) if w is not None]
+    scene = (sum(weights) / len(weights) + 1) / 2 if weights else 0.5
+    parts = {"heat": heat, "rating": rating, "scene": scene}
+    if lf and lf["listeners"] > 500:
+        devotion = lf["plays"] / lf["listeners"]  # MOR ~10-15, cult acts 40+
+        parts["devotion"] = (math.log10(devotion) - 1.0) / 0.8
+        score = 0.40 * heat + 0.15 * rating + 0.25 * scene + 0.20 * parts["devotion"]
+    else:
+        score = 0.50 * heat + 0.20 * rating + 0.30 * scene
+    parts = {k: round(max(0.0, min(1.0, v)), 2) for k, v in parts.items()}
+    return round(max(0.0, min(1.0, score)) * 10, 1), parts
 
 # ---------------------------------------------------------------- pricing
 def suggestions(state, release_id):
@@ -418,6 +524,8 @@ def evaluate(state, listing):
         return None
     if VINYL_ONLY and not is_vinyl(listing["release"].get("format")):
         return None
+    if listing.get("sleeve_condition") not in OK_SLEEVES:
+        return None
     where = region(listing.get("ships_from"))
     if not where:
         return None
@@ -454,6 +562,9 @@ def evaluate(state, listing):
 
     discount = 1 - price / market
     f = fit(state, rid)
+    v, vparts = vibes(state, rid)
+    if v < VIBES_MIN:
+        return None
     rel = listing["release"]
     return {
         "id": listing["id"],
@@ -470,6 +581,8 @@ def evaluate(state, listing):
         "margin": round(shop - cost, 2),
         "markup": round(shop / cost, 2),
         "fit": f,
+        "vibes": v,
+        "vibes_parts": vparts,
         "want": rid in state["_want_set"],
         "region": where,
         "seller": seller.get("username"),
@@ -477,14 +590,14 @@ def evaluate(state, listing):
         "ratings": stats.get("total"),
         "comments": html.unescape(listing.get("comments") or "")[:140],
         "t": time.time(),
-        "score": score(discount, f, where, stats),
+        "score": score(discount, f, where, stats, v),
         "sent": None,  # "instant" | "batch" | "digest"
     }
 
 
-def score(discount, fit_, where, stats):
-    """Deal quality first, then fit with your shop, then UK and seller reputation."""
-    s = discount * 60 + fit_ * 25
+def score(discount, fit_, where, stats, vibes_=5.0):
+    """Deal quality first, then vibes and fit with your shop, then UK and seller reputation."""
+    s = discount * 50 + vibes_ * 2.5 + fit_ * 15
     s += 10 if where == "UK" else 0
     try:
         s += max(0.0, float(stats.get("rating") or 0) - 98) * 2.5  # 98% -> 0, 100% -> 5
@@ -520,7 +633,8 @@ def flag(f):
 
 def find_line(f, short=False):
     star = "★ " if f["want"] else ""
-    line = (f"{star}{f['title']} [{f['media']}/{f['sleeve']}]\n"
+    vib = f" · vibes {f['vibes']:.0f}/10" if "vibes" in f else ""
+    line = (f"{star}{f['title']} [{f['media']}/{f['sleeve']}]{vib}\n"
             f"   £{f['price']:.2f}+£{f['post']:.0f} post · Discogs £{f['market']:.0f} "
             f"(-{f['discount']:.0%}) · your shop £{f['shop']:.0f} {f['shop_how']} → "
             f"margin £{f['margin']:.0f} ({f['markup']:.1f}×)")
@@ -637,6 +751,12 @@ def scan_seller(state, name, info, run, deadline):
             info["swept"], info["page"] = True, 1
             break
         items = data["pagination"]["items"]
+        if page == 1 and not info["swept"] and not any(region(l.get("ships_from")) for l in data["listings"]):
+            # Doesn't ship from the UK/Europe (e.g. US or Japan shops): drop and don't re-add.
+            state["sellers"].pop(name, None)
+            state.setdefault("removed", []).append(name)
+            state.setdefault("foreign", []).append(name)
+            return
         if page == 1:
             info["hwm"] = max(info.get("hwm", 0), max(l["id"] for l in data["listings"]))
             state["max_listing"] = max(state.get("max_listing", 0), info["hwm"])
