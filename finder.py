@@ -61,6 +61,10 @@ BUDGET_PRICE = env("BUDGET_PRICE", 20, float)
 BUDGET_OFF = env("BUDGET_OFF", 0.60, float)
 OVER_BUDGET_OFF = env("OVER_BUDGET_OFF", 0.80, float)
 MAX_PRICE = env("MAX_PRICE", 60, float)            # hard ceiling
+# Always-wanted titles (e.g. Christmas records): shown at any vibes, needing only
+# KEYWORD_OFF below Discogs and a price up to BUDGET_PRICE. Comma-separated, case-insensitive.
+KEYWORDS = [k.strip().lower() for k in env("KEYWORDS", "christmas,xmas").split(",") if k.strip()]
+KEYWORD_OFF = env("KEYWORD_OFF", 0.20, float)
 UK_POSTAGE = env("UK_POSTAGE", 5, float)          # when a listing gives none
 EU_POSTAGE = env("EU_POSTAGE", 10, float)
 WORLD_POSTAGE = env("WORLD_POSTAGE", 20, float)   # US / Japan etc. when the listing gives none
@@ -546,6 +550,15 @@ def needed_discount(price):
     return SCALE_LOW_OFF + step * (BUDGET_OFF - SCALE_LOW_OFF)
 
 
+def keyword_hit(title):
+    t = (title or "").lower()
+    return next((k for k in KEYWORDS if k in t), None)
+
+
+def keyword_ok(price, market, slack=0.0):
+    return market > 0 and price <= BUDGET_PRICE and 1 - price / market >= KEYWORD_OFF - slack
+
+
 def worth_it(price, market, slack=0.0):
     need = needed_discount(price)
     return need is not None and market > 0 and 1 - price / market >= need - slack
@@ -588,7 +601,8 @@ def evaluate(state, listing):
     if not market:
         return None
     shop, how = shop_price(state, rid, market)
-    if not worth_it(price, market, slack=0.05):
+    kw = keyword_hit(listing["release"].get("description") or listing["release"].get("title"))
+    if not (worth_it(price, market, slack=0.05) or (kw and keyword_ok(price, market, slack=0.05))):
         return None  # not close: skip the exact re-price
 
     exact = discogs(f"/marketplace/listings/{listing['id']}", {"curr_abbr": "GBP"})
@@ -597,7 +611,7 @@ def evaluate(state, listing):
     price = exact["price"]["value"]
     post = (exact.get("shipping_price") or {}).get("value") or default_post
     cost = price + post
-    if not worth_it(price, market):
+    if not (worth_it(price, market) or (kw and keyword_ok(price, market))):
         return None
 
     discount = 1 - price / market
@@ -624,6 +638,7 @@ def evaluate(state, listing):
         "vibes": v,
         "vibes_parts": vparts,
         "want": rid in state["_want_set"],
+        "keyword": kw,
         "region": where,
         "country": listing.get("ships_from"),
         "seller": seller.get("username"),
@@ -748,10 +763,12 @@ def send_digest(state, forced=False):
     today = now.strftime("%Y-%m-%d")
     if not forced and (now.hour < DIGEST_HOUR or state.get("digest_date") == today):
         return
-    finds = sorted(pending_finds(state), key=lambda f: -f["score"])
+    allfinds = pending_finds(state)
+    kwfinds = sorted([f for f in allfinds if f.get("keyword")], key=lambda f: -f["discount"])
+    finds = sorted([f for f in allfinds if not f.get("keyword")], key=lambda f: -f["score"])
     hits = sorted(state["watch_hits"], key=lambda h: h["ratio"])
     state["digest_date"] = today
-    if not finds and not hits:
+    if not finds and not hits and not kwfinds:
         if forced:
             say("Nothing new for the digest yet.")
         return
@@ -762,6 +779,10 @@ def send_digest(state, forced=False):
             parts.append(f"{i}. {flag(f)} {find_line(f)}\n   {f['seller']} ({f['rating']}%)")
         if len(finds) > DIGEST_SIZE:
             parts.append(f"…plus {len(finds) - DIGEST_SIZE} lower-ranked ones.")
+    if kwfinds:
+        parts.append(f"\n🎄 Christmas & other always-wanted titles ({len(kwfinds)}):")
+        for f in kwfinds[:25]:
+            parts.append(f"• {flag(f)} {find_line(f)}\n   {f['seller']} ({f['rating']}%)")
     if hits:
         parts.append("\nCheap copies of records you stock or have sold (lowest price on Discogs, any grade "
                      "or country, so check condition and seller):")
@@ -771,7 +792,7 @@ def send_digest(state, forced=False):
                          f"({h['n']} for sale, {tag})\n   "
                          f"https://www.discogs.com/sell/release/{h['rid']}?ships_from=United+Kingdom")
     say("\n".join(parts))
-    for f in finds:
+    for f in finds + kwfinds:
         f["sent"] = "digest"
     state["watch_hits"] = []
 
