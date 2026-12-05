@@ -696,6 +696,18 @@ def log_to_sheet(state):
         return
     try:
         if state.get("sheet_v") != 2:
+            probe = _post_sheet({"finds": [], "mode": "probe", "rebuild": False})
+            if probe.get("v") != 2:
+                # Sheet still runs the old script (no Vibes column): put vibes in the
+                # record title instead, so it shows until the script is redeployed.
+                todo = [f for f in state["finds"] if not f.get("logged")]
+                for i in range(0, len(todo), 300):
+                    batch = todo[i:i + 300]
+                    _post_sheet({"finds": [dict(f, title=f"{f['title']}  [vibes {f.get('vibes', 0):.0f}/10]")
+                                           for f in batch]})
+                    for f in batch:
+                        f["logged"] = True
+                return
             finds = state["finds"]
             res = {}
             for i in range(0, max(len(finds), 1), 300):

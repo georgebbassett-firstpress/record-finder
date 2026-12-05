@@ -20,6 +20,7 @@ function row(f) {
 
 function doPost(e) {
   const body = JSON.parse(e.postData.contents);
+  if (body.mode === 'probe') return ContentService.createTextOutput(JSON.stringify({ok: true, v: VERSION}));
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ss.getSheetByName(FINDS) || ss.insertSheet(FINDS);
   if (body.mode === 'replace' || sh.getLastRow() === 0 || sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].indexOf('Vibes') < 0) {
