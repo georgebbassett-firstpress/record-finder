@@ -39,7 +39,6 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SELLERS: ${{ secrets.SELLERS }}
           SHEET_WEBHOOK: ${{ secrets.SHEET_WEBHOOK }}
-          LASTFM_KEY: ${{ secrets.LASTFM_KEY }}
           RUN_MODE: ${{ github.event.schedule == '5 7 * * *' && 'digest' || 'full' }}
           # Daily scan timeline (minutes from start): your sellers, then the
           # discovered pool, then discovery, then price-checking your records.

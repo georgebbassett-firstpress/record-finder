@@ -63,6 +63,7 @@ OVER_BUDGET_OFF = env("OVER_BUDGET_OFF", 0.80, float)
 MAX_PRICE = env("MAX_PRICE", 60, float)            # hard ceiling
 UK_POSTAGE = env("UK_POSTAGE", 5, float)          # when a listing gives none
 EU_POSTAGE = env("EU_POSTAGE", 10, float)
+WORLD_POSTAGE = env("WORLD_POSTAGE", 20, float)   # US / Japan etc. when the listing gives none
 INCLUDE_EU = env("INCLUDE_EU", "1") == "1"
 USE_WANTS = env("USE_WANTS", "0") == "1"   # want list is 23k records: off for now
 
@@ -94,7 +95,7 @@ DAILY_ALL = env("DAILY_ALL", "0") == "1"           # check the whole pool daily 
 POOL_TARGET = env("POOL_TARGET", 1000, int)              # discovered sellers to keep
 MIN_STOCK = env("MIN_STOCK", 150, int)                   # discovered sellers need 150+ for sale
 MIN_SELLER_TOTAL_FOUND = env("MIN_SELLER_TOTAL_FOUND", 50, int)  # ...and 50+ ratings
-EU_SHARE = env("EU_SHARE", 0.3, float)                   # at most 30% of the pool in Europe
+EU_SHARE = env("EU_SHARE", 0.5, float)                   # at most half the pool outside the UK
 RETIRE_AFTER_SCANS = env("RETIRE_AFTER_SCANS", 4, int)   # 4 weekly checks with no finds -> retired
 PROMOTE_FINDS = env("PROMOTE_FINDS", 3, int)             # 3+ finds in 30 days -> checked daily
 FOUND_BACKLOG_PAGES = env("FOUND_BACKLOG_PAGES", 3, int) # first visit: newest 300 listings
@@ -102,8 +103,7 @@ DISCOVERY_SPAN = env("DISCOVERY_SPAN", 20_000_000, int)  # sample from roughly t
 MINE_MINUTES = env("MINE_MINUTES", 14, float)            # run timeline (minutes from start)
 FOUND_MINUTES = env("FOUND_MINUTES", 30, float)
 DISCOVERY_MINUTES = env("DISCOVERY_MINUTES", 37, float)
-VIBES_MIN = env("VIBES_MIN", 2.5, float)       # drop finds scoring under this (out of 10)
-LASTFM_KEY = env("LASTFM_KEY", "")             # optional: adds Last.fm listener devotion + tags
+VIBES_MIN = env("VIBES_MIN", 0, float)         # 0 = never filter on vibes, just rank and show it
 PROFILE_REFRESH_DAYS = 7
 PROFILE_MAX_PAGES = env("PROFILE_MAX_PAGES", 10_000, int)  # testing only
 SUGGESTION_TTL_DAYS = 14
@@ -118,8 +118,8 @@ SHORT = {"Mint (M)": "M", "Near Mint (NM or M-)": "NM", "Very Good Plus (VG+)": 
          "Very Good (VG)": "VG", "Good Plus (G+)": "G+", "Good (G)": "G", "Fair (F)": "F",
          "Poor (P)": "P"}
 OK_GRADES = set(GRADES[: [SHORT[g] for g in GRADES].index(MIN_CONDITION) + 1])
-MIN_SLEEVE = env("MIN_SLEEVE", "VG+")  # sleeve grade or better; generic / no cover excluded
-OK_SLEEVES = set(GRADES[: [SHORT[g] for g in GRADES].index(MIN_SLEEVE) + 1])
+MIN_SLEEVE = env("MIN_SLEEVE", "VG+")  # sleeve grade or better (no tatty sleeves)...
+OK_SLEEVES = set(GRADES[: [SHORT[g] for g in GRADES].index(MIN_SLEEVE) + 1]) | {"Generic"}  # ...generic is fine
 VGP = "Very Good Plus (VG+)"
 
 EUROPE = {
@@ -148,9 +148,9 @@ def minutes():
 def region(country):
     if country == "United Kingdom":
         return "UK"
-    if INCLUDE_EU and country in EUROPE:
+    if country in EUROPE:
         return "EU"
-    return None
+    return "World"
 
 
 # ---------------------------------------------------------------- discogs
@@ -377,9 +377,9 @@ def release_meta(state, release_id):
 #            Cliff Richard / Foreigner ~0.07, Dire Straits 0.28, Talking Heads 0.5,
 #            Slint 1.1, Can / Shuggie Otis 2+. Mainstream records everyone owns score low.
 #   rating - Discogs community rating, shrunk towards average when few people rated it.
-#   scene  - style/tag weights below (+ Last.fm tags when LASTFM_KEY is set).
-# With Last.fm, a fourth signal: plays per listener (devotion): cult artists get
-# replayed obsessively, background-music artists don't.
+#   scene  - style/tag weights below.
+# Plus MusicBrainz artist tags (joins scene) and ListenBrainz listens per listener
+# ("devotion"): cult artists get replayed obsessively, background-music artists don't.
 STYLE_VIBES = {
     # strong
     "Krautrock": 1, "Spiritual Jazz": 1, "Free Jazz": 0.9, "Avantgarde": 0.9, "Post-Punk": 0.9,
@@ -409,37 +409,77 @@ STYLE_VIBES = {
 }
 
 
-def lastfm_artist(state, artist):
-    """Listeners, plays and top tags for an artist from Last.fm (cached 60 days)."""
-    if not LASTFM_KEY or not artist:
+MB_UA = "FirstPressRecordFinder/2.0 (https://github.com/georgebbassett-firstpress/record-finder)"
+_last_mb = [0.0]
+
+# Extra MusicBrainz tag weights (MusicBrainz tags are lower-case, crowd-sourced).
+TAG_VIBES = {
+    "experimental rock": 0.8, "avant-garde": 0.9, "neo-psychedelia": 0.8, "progressive rock": 0.55,
+    "art rock": 0.7, "post-punk": 0.9, "krautrock": 1, "spiritual jazz": 1, "free jazz": 0.9,
+    "psychedelic rock": 0.8, "shoegaze": 0.85, "post-rock": 0.85, "math rock": 0.85, "afrobeat": 0.9,
+    "jazz-funk": 0.85, "soul jazz": 0.85, "dub": 0.85, "no wave": 0.95, "library music": 0.9,
+    "tropicália": 0.95, "tropicalia": 0.95, "mpb": 0.85, "northern soul": 0.85, "deep funk": 0.9,
+    "cosmic disco": 0.8, "balearic": 0.8, "lo-fi": 0.75, "freak folk": 0.85, "psychedelic folk": 0.9,
+    "garage rock": 0.75, "proto-punk": 0.9, "noise rock": 0.8, "industrial": 0.75, "ambient": 0.7,
+    "soft rock": -0.6, "aor": -0.6, "easy listening": -0.9, "schlager": -1, "middle of the road": -0.8,
+    "adult contemporary": -0.7, "pop": -0.3, "classic pop and rock": -0.2, "europop": -0.7,
+    "crooner": -0.6, "christmas music": -0.9, "novelty": -0.9, "musicals": -0.7, "show tunes": -0.7,
+    "pop rock": -0.3, "country": -0.3, "rock and roll": 0.0, "blues rock": 0.0, "hard rock": -0.05,
+}
+
+
+def artist_info(state, artist):
+    """MusicBrainz tags + ListenBrainz listens per listener for an artist (cached 90 days).
+    Both free, no key needed."""
+    if not artist or artist.lower() in ("various", "unknown artist"):
         return None
-    cache = state.setdefault("lastfm", {})
+    cache = state.setdefault("artists", {})
     hit = cache.get(artist)
-    if hit and time.time() - hit["t"] < 60 * 86400:
+    if hit and time.time() - hit["t"] < 90 * 86400:
         return hit
-    url = "https://ws.audioscrobbler.com/2.0/?" + urllib.parse.urlencode(
-        {"method": "artist.getinfo", "artist": artist, "api_key": LASTFM_KEY, "format": "json",
-         "autocorrect": 1})
+    hit = {"t": time.time(), "tags": [], "listens": 0, "users": 0}
     try:
-        time.sleep(0.25)
-        with urllib.request.urlopen(url, timeout=20) as r:
-            a = json.load(r).get("artist") or {}
-        st = a.get("stats") or {}
-        hit = {"t": time.time(), "listeners": int(st.get("listeners") or 0),
-               "plays": int(st.get("playcount") or 0),
-               "tags": [t["name"] for t in (a.get("tags") or {}).get("tag", [])][:6]}
+        q = urllib.parse.urlencode({"query": f'artist:"{artist}"', "fmt": "json", "limit": 1})
+        found = None
+        for attempt in range(4):
+            wait = 1.2 - (time.time() - _last_mb[0])  # MusicBrainz: 1 request a second
+            if wait > 0:
+                time.sleep(wait)
+            _last_mb[0] = time.time()
+            req = urllib.request.Request(f"https://musicbrainz.org/ws/2/artist?{q}", headers={"User-Agent": MB_UA})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    found = (json.load(r).get("artists") or [None])[0]
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 503 or attempt == 3:
+                    raise
+                time.sleep(2 * (attempt + 1))  # throttled: back off and retry
+        if found and found.get("score", 0) >= 90:
+            tags = sorted(found.get("tags") or [], key=lambda t: -t.get("count", 0))
+            hit["tags"] = [t["name"] for t in tags[:8]]
+            body = json.dumps({"artist_mbids": [found["id"]]}).encode()
+            req = urllib.request.Request("https://api.listenbrainz.org/1/popularity/artist", data=body,
+                                         headers={"Content-Type": "application/json", "User-Agent": MB_UA})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                pop = (json.load(r) or [{}])[0]
+            hit["listens"] = pop.get("total_listen_count") or 0
+            hit["users"] = pop.get("total_user_count") or 0
     except Exception:
-        hit = {"t": time.time(), "listeners": 0, "plays": 0, "tags": []}
+        hit["t"] = time.time() - 89 * 86400  # failed: retry tomorrow rather than in 90 days
     cache[artist] = hit
     return hit
 
 
+_STYLE_LOWER = None
+
+
 def tag_vibe(tag):
+    global _STYLE_LOWER
+    if _STYLE_LOWER is None:
+        _STYLE_LOWER = {k.lower(): v for k, v in STYLE_VIBES.items()}
     t = tag.lower()
-    for k, v in STYLE_VIBES.items():
-        if k.lower() == t:
-            return v
-    return None
+    return TAG_VIBES.get(t, _STYLE_LOWER.get(t))
 
 
 def vibes(state, release_id):
@@ -452,14 +492,14 @@ def vibes(state, release_id):
     shrunk = (avg * n + 3.9 * 20) / (n + 20)
     rating = (shrunk - 3.6) / 1.1
     weights = [STYLE_VIBES[s] for s in meta.get("styles", []) if s in STYLE_VIBES]
-    lf = lastfm_artist(state, meta.get("artist"))
-    if lf:
-        weights += [w for w in (tag_vibe(t) for t in lf["tags"]) if w is not None]
+    art = artist_info(state, meta.get("artist"))
+    if art:
+        weights += [w for w in (tag_vibe(t) for t in art["tags"]) if w is not None]
     scene = (sum(weights) / len(weights) + 1) / 2 if weights else 0.5
     parts = {"heat": heat, "rating": rating, "scene": scene}
-    if lf and lf["listeners"] > 500:
-        devotion = lf["plays"] / lf["listeners"]  # MOR ~10-15, cult acts 40+
-        parts["devotion"] = (math.log10(devotion) - 1.0) / 0.8
+    if art and art["users"] > 300:
+        devotion = art["listens"] / art["users"]  # Cliff Richard 10, Foreigner 22, Can 36, Mars Volta 82
+        parts["devotion"] = (math.log10(max(devotion, 1)) - 1.0) / 0.9
         score = 0.40 * heat + 0.15 * rating + 0.25 * scene + 0.20 * parts["devotion"]
     else:
         score = 0.50 * heat + 0.20 * rating + 0.30 * scene
@@ -537,7 +577,7 @@ def evaluate(state, listing):
     except ValueError:
         return None
 
-    default_post = UK_POSTAGE if where == "UK" else EU_POSTAGE
+    default_post = {"UK": UK_POSTAGE, "EU": EU_POSTAGE}.get(where, WORLD_POSTAGE)
     price = rough_gbp(listing.get("price"))
     if price is None or price > MAX_PRICE * 1.15:
         return None
@@ -571,7 +611,7 @@ def evaluate(state, listing):
         "rid": rid,
         "title": rel.get("description") or f"{rel.get('artist')} - {rel.get('title')}",
         "media": SHORT.get(listing["condition"], listing["condition"]),
-        "sleeve": SHORT.get(listing.get("sleeve_condition"), listing.get("sleeve_condition") or "?"),
+        "sleeve": SHORT.get(listing.get("sleeve_condition"), "generic" if listing.get("sleeve_condition") == "Generic" else "?"),
         "price": round(price, 2),
         "post": round(post, 2),
         "market": round(market, 2),
@@ -585,6 +625,7 @@ def evaluate(state, listing):
         "vibes_parts": vparts,
         "want": rid in state["_want_set"],
         "region": where,
+        "country": listing.get("ships_from"),
         "seller": seller.get("username"),
         "rating": stats.get("rating"),
         "ratings": stats.get("total"),
@@ -598,7 +639,7 @@ def evaluate(state, listing):
 def score(discount, fit_, where, stats, vibes_=5.0):
     """Deal quality first, then vibes and fit with your shop, then UK and seller reputation."""
     s = discount * 50 + vibes_ * 2.5 + fit_ * 15
-    s += 10 if where == "UK" else 0
+    s += {"UK": 10, "EU": 4}.get(where, 0)
     try:
         s += max(0.0, float(stats.get("rating") or 0) - 98) * 2.5  # 98% -> 0, 100% -> 5
     except ValueError:
@@ -628,7 +669,7 @@ def log_to_sheet(state):
 
 # ---------------------------------------------------------------- messages
 def flag(f):
-    return "🇬🇧" if f["region"] == "UK" else "🇪🇺"
+    return {"UK": "🇬🇧", "EU": "🇪🇺"}.get(f["region"], "🌍") + ("" if f["region"] == "UK" else f" {f.get('country', '')}")
 
 
 def find_line(f, short=False):
@@ -751,12 +792,6 @@ def scan_seller(state, name, info, run, deadline):
             info["swept"], info["page"] = True, 1
             break
         items = data["pagination"]["items"]
-        if page == 1 and not info["swept"] and not any(region(l.get("ships_from")) for l in data["listings"]):
-            # Doesn't ship from the UK/Europe (e.g. US or Japan shops): drop and don't re-add.
-            state["sellers"].pop(name, None)
-            state.setdefault("removed", []).append(name)
-            state.setdefault("foreign", []).append(name)
-            return
         if page == 1:
             info["hwm"] = max(info.get("hwm", 0), max(l["id"] for l in data["listings"]))
             state["max_listing"] = max(state.get("max_listing", 0), info["hwm"])
@@ -844,7 +879,7 @@ def discover_sellers(state, deadline):
         return
     retired = state.setdefault("retired", {})
     rejected = state.setdefault("rejected", {})
-    eu = sum(1 for n in found if state["sellers"][n].get("region") == "EU")
+    eu = sum(1 for n in found if state["sellers"][n].get("region") not in (None, "UK"))
     added = 0
     rng = __import__("random").Random()
     while minutes() < deadline and len(found) + added < POOL_TARGET:
@@ -864,7 +899,7 @@ def discover_sellers(state, deadline):
                   and int(stats.get("total") or 0) >= MIN_SELLER_TOTAL_FOUND)
         except ValueError:
             ok = False
-        if ok and where == "EU" and eu >= EU_SHARE * POOL_TARGET:
+        if ok and where != "UK" and eu >= EU_SHARE * POOL_TARGET:
             ok = False
         if ok:
             user = discogs(f"/users/{urllib.parse.quote(name)}") or {}
@@ -876,7 +911,7 @@ def discover_sellers(state, deadline):
         info["region"] = where
         state["sellers"][name] = info
         added += 1
-        eu += where == "EU"
+        eu += where != "UK"
     if len(rejected) > 50_000:
         state["rejected"] = dict(sorted(rejected.items(), key=lambda kv: kv[1])[-30_000:])
     state.setdefault("discovered_total", 0)
@@ -960,6 +995,9 @@ def load_state():
     for k, v in {"sellers": {}, "suggestions": {}, "releases": {}, "finds": [], "watch_hits": [],
                  "profile": {}, "watch": {}, "tg_offset": 0}.items():
         state.setdefault(k, v)
+    for n in state.pop("foreign", []):  # sellers dropped for being outside UK/EU: bring back
+        if n in state.get("removed", []):
+            state["removed"].remove(n)
     removed = set(state.setdefault("removed", []))
     for s in SEED_SELLERS + read_seller_file():
         if s not in removed:
