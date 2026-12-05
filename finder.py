@@ -648,23 +648,58 @@ def score(discount, fit_, where, stats, vibes_=5.0):
 
 
 # ---------------------------------------------------------------- google sheet
+GOOD_SLEEVES = {SHORT[g] for g in OK_SLEEVES if g in SHORT} | {"generic", "Generic"}
+
+
+def tidy_finds(state, minutes_budget=8):
+    """Bring older finds up to the current rules: drop tatty sleeves, add missing vibes."""
+    before = len(state["finds"])
+    state["finds"] = [f for f in state["finds"] if f.get("sleeve") in GOOD_SLEEVES]
+    if len(state["finds"]) != before:
+        state["sheet_v"] = 0  # sheet needs a full refresh
+    t0 = minutes()
+    for f in state["finds"]:
+        if "vibes" not in f and minutes() - t0 < minutes_budget:
+            f["vibes"], f["vibes_parts"] = vibes(state, f["rid"])
+            f["logged"] = False
+            state["sheet_v"] = 0
+
+
+def _post_sheet(payload):
+    req = urllib.request.Request(SHEET_WEBHOOK, data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        try:
+            return json.loads(r.read() or b"{}")
+        except ValueError:
+            return {}
+
+
 def log_to_sheet(state):
-    """Send finds not yet in the sheet. Apps Script dedupes on listing id."""
+    """Send finds to the sheet. After rule changes, rewrite the whole Finds tab."""
     if not SHEET_WEBHOOK or DRY_RUN:
         return
-    todo = [f for f in state["finds"] if not f.get("logged")]
-    for i in range(0, len(todo), 200):
-        batch = todo[i:i + 200]
-        req = urllib.request.Request(SHEET_WEBHOOK, data=json.dumps({"finds": batch}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                r.read()
+    try:
+        if state.get("sheet_v") != 2:
+            finds = state["finds"]
+            res = {}
+            for i in range(0, max(len(finds), 1), 300):
+                last = i + 300 >= len(finds)
+                res = _post_sheet({"finds": finds[i:i + 300], "mode": "replace" if i == 0 else "append",
+                                   "rebuild": last})
+            if res.get("v") == 2:  # only once the sheet runs the v2 script
+                state["sheet_v"] = 2
+                for f in finds:
+                    f["logged"] = True
+            return
+        todo = [f for f in state["finds"] if not f.get("logged")]
+        for i in range(0, len(todo), 300):
+            batch = todo[i:i + 300]
+            _post_sheet({"finds": batch, "mode": "append"})
             for f in batch:
                 f["logged"] = True
-        except Exception as e:
-            log(f"sheet update failed: {type(e).__name__}")
-            return
+    except Exception as e:
+        log(f"sheet update failed: {type(e).__name__}")
 
 
 # ---------------------------------------------------------------- messages
@@ -1034,6 +1069,7 @@ def main():
     run = {"checked": 0, "finds": 0, "instant": 0, "found_scanned": 0, "discovered": 0}
     try:
         handle_commands(state)
+        tidy_finds(state)
         if RUN_MODE == "digest":
             send_digest(state)
             log_to_sheet(state)
