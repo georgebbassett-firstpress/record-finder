@@ -18,7 +18,7 @@ Hourly Discogs deal-finder for First Press, with alerts on Telegram.
    titles.
 3. **Alerts.**
    - 🔥 Instant: 70%+ below Discogs' suggested price (and £10+ under it).
-   - 📦 Batch: a seller with 20+ underpriced records gets one message listing them.
+   - 📦 Batch: a seller with 50+ finds gets one message listing them.
    - 🗞 Digest at 7am UK time: everything else, ranked.
 
 ## The sheet
@@ -52,7 +52,7 @@ still for sale when last checked.
 
 - Media VG+ or better; sleeve VG+ or better, or a generic sleeve; seller 98%+ with 10+ ratings
 - Ships from anywhere (UK ranked first, then Europe, then the rest)
-- Budget sliding scale on the record price vs Discogs' suggested price: 25% below at £5 or less, rising to 40% below at £20; £20–£60 only if 60%+ below; nothing over £60
+- Budget sliding scale on the record price vs Discogs' suggested price: at or under it at £5 or less, 10% below at £10, 20% at £15, 30% at £20; £20–£60 only if 50%+ below; nothing over £60
 - Postage defaults to £5 UK / £10 Europe / £20 elsewhere when the listing doesn't say
 
 Each find shows the Discogs price, your likely shop price (what you sold or

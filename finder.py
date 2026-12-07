@@ -53,15 +53,16 @@ MIN_SELLER_RATING = env("MIN_SELLER_RATING", 98, float)
 MIN_SELLER_TOTAL = env("MIN_SELLER_TOTAL", 10, int)
 VINYL_ONLY = env("VINYL_ONLY", "1") == "1"
 # Budget: a sliding scale on the record's price (postage excluded) vs Discogs' suggested price.
-#   £5 or less: 25% below Discogs is enough; rising steadily to 40% below at £20.
-#   £20-£60: only big underprices, 60%+ below. Nothing over £60.
-# (Loosened 7 Dec 2026 from 40% -> 60%, and 80% over £20, to bring in bulk-buy sellers.)
+#   £5 or less: at or under the Discogs price; then 10% below at £10, 20% at £15, 30% at £20.
+#   £20-£60: 50%+ below. Nothing over £60.
+# (7 Dec 2026: loosened twice, from 40%->60% / 80%, to find sellers for 30-50 record orders.
+#  If it's too much, raise SCALE_LOW_OFF / BUDGET_OFF / OVER_BUDGET_OFF again.)
 SCALE_LOW_PRICE = env("SCALE_LOW_PRICE", 5, float)
-SCALE_LOW_OFF = env("SCALE_LOW_OFF", 0.25, float)
+SCALE_LOW_OFF = env("SCALE_LOW_OFF", 0.0, float)
 BUDGET_PRICE = env("BUDGET_PRICE", 20, float)
-BUDGET_OFF = env("BUDGET_OFF", 0.40, float)
-OVER_BUDGET_OFF = env("OVER_BUDGET_OFF", 0.60, float)
-RULES_VERSION = 2  # bump when the rules loosen: every seller's stock gets looked at again
+BUDGET_OFF = env("BUDGET_OFF", 0.30, float)
+OVER_BUDGET_OFF = env("OVER_BUDGET_OFF", 0.50, float)
+RULES_VERSION = 3  # bump when the rules loosen: every seller's stock gets looked at again
 MAX_PRICE = env("MAX_PRICE", 60, float)            # hard ceiling
 # Always-wanted titles (e.g. Christmas records): shown at any vibes, needing only
 # KEYWORD_OFF below Discogs and a price up to BUDGET_PRICE. Comma-separated, case-insensitive.
@@ -80,8 +81,8 @@ SHOP_RATIO = env("SHOP_RATIO", 0.92, float)       # your Discogs prices are ~0.9
 INSTANT_OFF = env("INSTANT_OFF", 0.70, float)           # instant alert: 70%+ below Discogs...
 INSTANT_MIN_GAP = env("INSTANT_MIN_GAP", 10, float)     # ...and £10+ under it
 MAX_INSTANT_PER_RUN = env("MAX_INSTANT_PER_RUN", 8, int)
-BATCH_THRESHOLD = env("BATCH_THRESHOLD", 20, int)       # seller with 20+ underpriced -> batch alert
-BATCH_REPEAT_STEP = env("BATCH_REPEAT_STEP", 10, int)   # re-alert after 10 more
+BATCH_THRESHOLD = env("BATCH_THRESHOLD", 50, int)       # seller with 50+ finds -> batch alert
+BATCH_REPEAT_STEP = env("BATCH_REPEAT_STEP", 25, int)   # re-alert after 25 more
 DIGEST_HOUR = env("DIGEST_HOUR", 7, int)                # UK time
 DIGEST_SIZE = env("DIGEST_SIZE", 30, int)
 
@@ -1158,7 +1159,7 @@ def load_state():
 
 def save_state(state):
     month = time.time() - 30 * 86400
-    state["finds"] = [f for f in state["finds"] if f.get("t", 0) > month][-3000:]
+    state["finds"] = [f for f in state["finds"] if f.get("t", 0) > month][-25000:]
     state["watch_hits"] = state["watch_hits"][-200:]
     week2 = time.time() - SUGGESTION_TTL_DAYS * 86400
     state["suggestions"] = {k: v for k, v in state["suggestions"].items() if v["t"] > week2}
