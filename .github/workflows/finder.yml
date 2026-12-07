@@ -5,6 +5,12 @@ on:
     - cron: "17 4 * * *"  # 04:17 UTC (4am UK winter / 5am summer): the big daily scan
     - cron: "5 7 * * *"   # 07:05 UTC (7am UK winter / 8am summer): digest + Telegram commands
   workflow_dispatch:       # "Run workflow" button for a manual run
+    inputs:
+      mode:
+        description: "full = whole scan (up to ~2.5h); quick = just refresh the sheet and digest (~1 min)"
+        type: choice
+        options: [full, quick]
+        default: full
 
 concurrency:
   group: record-finder
@@ -39,7 +45,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SELLERS: ${{ secrets.SELLERS }}
           SHEET_WEBHOOK: ${{ secrets.SHEET_WEBHOOK }}
-          RUN_MODE: ${{ github.event.schedule == '5 7 * * *' && 'digest' || 'full' }}
+          RUN_MODE: ${{ (github.event.schedule == '5 7 * * *' || github.event.inputs.mode == 'quick') && 'digest' || 'full' }}
           # Daily scan timeline (minutes from start): your sellers, then the
           # discovered pool, then discovery, then price-checking your records.
           MINE_MINUTES: "60"
