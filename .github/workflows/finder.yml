@@ -48,10 +48,11 @@ jobs:
           RUN_MODE: ${{ (github.event.schedule == '5 7 * * *' || github.event.inputs.mode == 'quick') && 'digest' || 'full' }}
           # Daily scan timeline (minutes from start): your sellers, then the
           # discovered pool, then discovery, then price-checking your records.
-          MINE_MINUTES: "60"
-          FOUND_MINUTES: "110"
-          DISCOVERY_MINUTES: "135"
-          RUN_MINUTES: "150"
+          MINE_MINUTES: "55"
+          FOUND_MINUTES: "95"
+          DISCOVERY_MINUTES: "112"
+          RUN_MINUTES: "160"
+          RECHECK_MINUTES: "28"
           PER_SELLER_MINUTES: "8"
 
       - name: Save private state

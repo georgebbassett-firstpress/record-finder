@@ -108,6 +108,7 @@ MINE_MINUTES = env("MINE_MINUTES", 14, float)            # run timeline (minutes
 FOUND_MINUTES = env("FOUND_MINUTES", 30, float)
 DISCOVERY_MINUTES = env("DISCOVERY_MINUTES", 37, float)
 VIBES_MIN = env("VIBES_MIN", 0, float)         # 0 = never filter on vibes, just rank and show it
+RECHECK_MINUTES = env("RECHECK_MINUTES", 20, float)  # daily check that earlier finds are still for sale
 PROFILE_REFRESH_DAYS = 7
 PROFILE_MAX_PAGES = env("PROFILE_MAX_PAGES", 10_000, int)  # testing only
 SUGGESTION_TTL_DAYS = 14
@@ -662,6 +663,38 @@ def score(discount, fit_, where, stats, vibes_=5.0):
     return round(s, 1)
 
 
+# ---------------------------------------------------------------- still for sale?
+def recheck_finds(state, budget):
+    """Look up earlier finds again (least recently checked first). Sold, removed or
+    re-priced-out listings are marked gone and drop out of the sheet and digest."""
+    t0 = minutes()
+    live = [f for f in state["finds"] if not f.get("gone")]
+    live.sort(key=lambda f: f.get("checked", f["t"]))
+    gone = 0
+    for f in live:
+        if minutes() - t0 >= budget or minutes() >= RUN_MINUTES:
+            break
+        d = discogs(f"/marketplace/listings/{f['id']}", {"curr_abbr": "GBP"})
+        f["checked"] = time.time()
+        if not d or d.get("status") != "For Sale":
+            f["gone"] = True
+            gone += 1
+        elif abs(d["price"]["value"] - f["price"]) > 0.01:
+            new = d["price"]["value"]
+            if not (worth_it(new, f["market"]) or (f.get("keyword") and keyword_ok(new, f["market"]))):
+                f["gone"] = True  # price went up: no longer a deal
+                gone += 1
+            else:
+                f["price"] = round(new, 2)
+                f["discount"] = round(1 - new / f["market"], 2)
+                f["margin"] = round(f["shop"] - new - f["post"], 2)
+                f["logged"] = False
+                state["sheet_v"] = 0
+    if gone:
+        state["sheet_v"] = 0  # rewrite the sheet without them
+    return gone
+
+
 # ---------------------------------------------------------------- google sheet
 GOOD_SLEEVES = {SHORT[g] for g in OK_SLEEVES if g in SHORT} | {"generic", "Generic"}
 
@@ -695,12 +728,13 @@ def log_to_sheet(state):
     if not SHEET_WEBHOOK or DRY_RUN:
         return
     try:
+        live = [f for f in state["finds"] if not f.get("gone")]
         if state.get("sheet_v") != 2:
             probe = _post_sheet({"finds": [], "mode": "probe", "rebuild": False})
             if probe.get("v") != 2:
                 # Sheet still runs the old script (no Vibes column): put vibes in the
                 # record title instead, so it shows until the script is redeployed.
-                todo = [f for f in state["finds"] if not f.get("logged")]
+                todo = [f for f in live if not f.get("logged")]
                 for i in range(0, len(todo), 300):
                     batch = todo[i:i + 300]
                     _post_sheet({"finds": [dict(f, title=f"{f['title']}  [vibes {f.get('vibes', 0):.0f}/10]")
@@ -708,7 +742,7 @@ def log_to_sheet(state):
                     for f in batch:
                         f["logged"] = True
                 return
-            finds = state["finds"]
+            finds = live
             res = {}
             for i in range(0, max(len(finds), 1), 300):
                 last = i + 300 >= len(finds)
@@ -719,7 +753,7 @@ def log_to_sheet(state):
                 for f in finds:
                     f["logged"] = True
             return
-        todo = [f for f in state["finds"] if not f.get("logged")]
+        todo = [f for f in live if not f.get("logged")]
         for i in range(0, len(todo), 300):
             batch = todo[i:i + 300]
             _post_sheet({"finds": batch, "mode": "append"})
@@ -767,7 +801,7 @@ def batch_alert(seller, finds):
 
 
 def pending_finds(state):
-    return [f for f in state["finds"] if not f.get("sent")]
+    return [f for f in state["finds"] if not f.get("sent") and not f.get("gone")]
 
 
 def send_digest(state, forced=False):
@@ -891,7 +925,7 @@ def scan_seller(state, name, info, run, deadline):
 def check_batch(state, name, info):
     """One message when a seller has BATCH_THRESHOLD+ underpriced records."""
     cutoff = time.time() - 30 * 86400
-    mine = [f for f in state["finds"] if f["seller"] == name and f["t"] > cutoff]
+    mine = [f for f in state["finds"] if f["seller"] == name and f["t"] > cutoff and not f.get("gone")]
     last = info.get("batch_at", 0)
     if len(mine) >= BATCH_THRESHOLD and (not last or len(mine) >= last + BATCH_REPEAT_STEP):
         batch_alert(name, mine)
@@ -1099,7 +1133,7 @@ def save_state(state):
 
 def main():
     state = load_state()
-    run = {"checked": 0, "finds": 0, "instant": 0, "found_scanned": 0, "discovered": 0}
+    run = {"checked": 0, "finds": 0, "instant": 0, "found_scanned": 0, "discovered": 0, "gone": 0}
     try:
         handle_commands(state)
         tidy_finds(state)
@@ -1133,6 +1167,8 @@ def main():
         # 3. Grow the pool towards POOL_TARGET.
         run["discovered"] = discover_sellers(state, DISCOVERY_MINUTES) or 0
         save_state(state)
+        run["gone"] = recheck_finds(state, RECHECK_MINUTES)
+        save_state(state)
         handle_commands(state)
         # 4. Price-check your own records with what's left.
         watch_releases(state)
@@ -1144,7 +1180,7 @@ def main():
         save_state(state)
     # Counts only: the run log is public.
     log(f"sellers={len(state['sellers'])} found_scanned={run['found_scanned']} "
-        f"discovered={run['discovered']} checked={run['checked']} finds={run['finds']} "
+        f"discovered={run['discovered']} checked={run['checked']} finds={run['finds']} gone={run['gone']} "
         f"instant={run['instant']} watch_hits={len(state['watch_hits'])} "
         f"calls={CALLS['discogs']} minutes={minutes():.1f}")
 

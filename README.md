@@ -21,6 +21,13 @@ Hourly Discogs deal-finder for First Press, with alerts on Telegram.
    - 📦 Batch: a seller with 20+ underpriced records gets one message listing them.
    - 🗞 Digest at 7am UK time: everything else, ranked.
 
+## Still for sale?
+
+Each daily scan re-checks earlier finds (least recently checked first, ~25 minutes'
+worth). Sold or removed listings, and ones whose price went up past the rules, are
+dropped from the sheet (both tabs) and the digest. The sheet shows only finds that were
+still for sale when last checked.
+
 ## The seller pool
 
 - **Your sellers** (added by you or from your purchase history): checked every hour.
