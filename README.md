@@ -21,6 +21,16 @@ Hourly Discogs deal-finder for First Press, with alerts on Telegram.
    - 📦 Batch: a seller with 20+ underpriced records gets one message listing them.
    - 🗞 Digest at 7am UK time: everything else, ranked.
 
+## The sheet
+
+- **Sellers**: one row per seller, built from live formulas on Finds. Yellow boxes
+  (min/max price, min vibes, format, min records) re-filter it instantly. Created once;
+  your settings are kept.
+- **By seller**: each seller's records, with filter controls in K:L (max/min cost,
+  max Discogs price, grade, format, min vibes). Column H "Show" is TRUE for rows that
+  pass; seller totals count only those. Controls are kept between runs.
+- **Finds**: every live find, one row each.
+
 ## Still for sale?
 
 Each daily scan re-checks earlier finds (least recently checked first, ~25 minutes'
@@ -42,7 +52,7 @@ still for sale when last checked.
 
 - Media VG+ or better; sleeve VG+ or better, or a generic sleeve; seller 98%+ with 10+ ratings
 - Ships from anywhere (UK ranked first, then Europe, then the rest)
-- Budget sliding scale on the record price vs Discogs' suggested price: 40% below at £5 or less, rising to 60% below at £20; £20–£60 only if 80%+ below; nothing over £60
+- Budget sliding scale on the record price vs Discogs' suggested price: 25% below at £5 or less, rising to 40% below at £20; £20–£60 only if 60%+ below; nothing over £60
 - Postage defaults to £5 UK / £10 Europe / £20 elsewhere when the listing doesn't say
 
 Each find shows the Discogs price, your likely shop price (what you sold or

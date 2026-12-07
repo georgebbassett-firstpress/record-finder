@@ -53,13 +53,15 @@ MIN_SELLER_RATING = env("MIN_SELLER_RATING", 98, float)
 MIN_SELLER_TOTAL = env("MIN_SELLER_TOTAL", 10, int)
 VINYL_ONLY = env("VINYL_ONLY", "1") == "1"
 # Budget: a sliding scale on the record's price (postage excluded) vs Discogs' suggested price.
-#   £5 or less: 40% below Discogs is enough; rising steadily to 60% below at £20.
-#   £20-£60: only "crazy" underprices, 80%+ below. Nothing over £60.
+#   £5 or less: 25% below Discogs is enough; rising steadily to 40% below at £20.
+#   £20-£60: only big underprices, 60%+ below. Nothing over £60.
+# (Loosened 7 Dec 2026 from 40% -> 60%, and 80% over £20, to bring in bulk-buy sellers.)
 SCALE_LOW_PRICE = env("SCALE_LOW_PRICE", 5, float)
-SCALE_LOW_OFF = env("SCALE_LOW_OFF", 0.40, float)
+SCALE_LOW_OFF = env("SCALE_LOW_OFF", 0.25, float)
 BUDGET_PRICE = env("BUDGET_PRICE", 20, float)
-BUDGET_OFF = env("BUDGET_OFF", 0.60, float)
-OVER_BUDGET_OFF = env("OVER_BUDGET_OFF", 0.80, float)
+BUDGET_OFF = env("BUDGET_OFF", 0.40, float)
+OVER_BUDGET_OFF = env("OVER_BUDGET_OFF", 0.60, float)
+RULES_VERSION = 2  # bump when the rules loosen: every seller's stock gets looked at again
 MAX_PRICE = env("MAX_PRICE", 60, float)            # hard ceiling
 # Always-wanted titles (e.g. Christmas records): shown at any vibes, needing only
 # KEYWORD_OFF below Discogs and a price up to BUDGET_PRICE. Comma-separated, case-insensitive.
@@ -723,15 +725,49 @@ def _post_sheet(payload):
             return {}
 
 
+def seller_summary(state, live):
+    """One row per seller: what's there to buy, what it costs as one parcel, what it's worth."""
+    groups = {}
+    for f in live:
+        groups.setdefault(f["seller"], []).append(f)
+    rows = []
+    for name, g in groups.items():
+        g.sort(key=lambda f: -f["margin"])
+        spend = sum(f["price"] for f in g)
+        post = max(f["post"] for f in g)  # one parcel: roughly the dearest single postage
+        cost = spend + post
+        value = sum(f["shop"] for f in g)
+        vib = [f.get("vibes", 0) for f in g]
+        coolest = max(g, key=lambda f: f.get("vibes", 0))
+        info = state["sellers"].get(name, {})
+        xmas = sum(1 for f in g if f.get("keyword"))
+        rows.append([
+            f'=HYPERLINK("https://www.discogs.com/seller/{name}/profile","{name}")',
+            f"{g[0]['rating']}%", g[0].get("country") or g[0]["region"], len(g),
+            round(spend, 2), round(post, 2), round(cost, 2), round(value, 2), round(value - cost, 2),
+            round(sum(f["discount"] for f in g) / len(g), 2), round(sum(vib) / len(vib), 1),
+            f"{g[0]['title']} (£{g[0]['price']:.2f}, margin £{g[0]['margin']:.0f})",
+            f"{coolest['title']} ({coolest.get('vibes', 0):.0f}/10)",
+            xmas or "", "yours" if info.get("src") == "mine" else "discovered",
+            time.strftime("%d %b", time.localtime(max(f["t"] for f in g))),
+        ])
+    rows.sort(key=lambda r: -r[8])
+    head = ["Seller", "Rating", "Ships from", "Records", "Records £", "Postage £ (one parcel)",
+            "Total cost £", "Your shop value £", "Margin £", "Avg below Discogs", "Avg vibes",
+            "Best margin", "Coolest", "Christmas", "Source", "Latest find"]
+    return [head] + rows
+
+
 def log_to_sheet(state):
     """Send finds to the sheet. After rule changes, rewrite the whole Finds tab."""
     if not SHEET_WEBHOOK or DRY_RUN:
         return
     try:
         live = [f for f in state["finds"] if not f.get("gone")]
+        probe = _post_sheet({"finds": [], "mode": "probe", "rebuild": False})
+        v = probe.get("v") or 1
         if state.get("sheet_v") != 2:
-            probe = _post_sheet({"finds": [], "mode": "probe", "rebuild": False})
-            if probe.get("v") != 2:
+            if v < 2:
                 # Sheet still runs the old script (no Vibes column): put vibes in the
                 # record title instead, so it shows until the script is redeployed.
                 todo = [f for f in live if not f.get("logged")]
@@ -747,8 +783,8 @@ def log_to_sheet(state):
             for i in range(0, max(len(finds), 1), 300):
                 last = i + 300 >= len(finds)
                 res = _post_sheet({"finds": finds[i:i + 300], "mode": "replace" if i == 0 else "append",
-                                   "rebuild": last})
-            if res.get("v") == 2:  # only once the sheet runs the v2 script
+                                   "rebuild": last and v >= 3})  # v2 script would wipe George's controls
+            if (res.get("v") or 0) >= 2:  # only once the sheet runs the v2+ script
                 state["sheet_v"] = 2
                 for f in finds:
                     f["logged"] = True
@@ -756,7 +792,7 @@ def log_to_sheet(state):
         todo = [f for f in live if not f.get("logged")]
         for i in range(0, len(todo), 300):
             batch = todo[i:i + 300]
-            _post_sheet({"finds": batch, "mode": "append"})
+            _post_sheet({"finds": batch, "mode": "append", "rebuild": v >= 3})
             for f in batch:
                 f["logged"] = True
     except Exception as e:
@@ -1104,6 +1140,10 @@ def load_state():
     for s in SEED_SELLERS + read_seller_file():
         if s not in removed:
             state["sellers"].setdefault(s, new_seller())
+    if state.get("rules_v") != RULES_VERSION:
+        for info in state["sellers"].values():  # re-sweep stock under the new rules
+            info["swept"], info["page"] = False, 1
+        state["rules_v"] = RULES_VERSION
     for info in state["sellers"].values():
         base = new_seller(info.get("src", "mine"))
         if "seen" in info:  # migrate from the per-listing list to a high-water mark
