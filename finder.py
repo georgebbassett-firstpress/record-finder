@@ -113,7 +113,7 @@ PROFILE_REFRESH_DAYS = 7
 PROFILE_MAX_PAGES = env("PROFILE_MAX_PAGES", 10_000, int)  # testing only
 SUGGESTION_TTL_DAYS = 14
 STATE_FILE = env("STATE_FILE", "state.json")
-RUN_MODE = env("RUN_MODE", "full")  # "digest": just commands, digest and sheet
+RUN_MODE = env("RUN_MODE", "full")  # "digest": commands, digest, sheet. "quick": recheck finds + sheet
 DRY_RUN = env("DRY_RUN", "0") == "1"
 VERBOSE = env("VERBOSE", "0") == "1"  # never set in GitHub: logs are public
 
@@ -1137,6 +1137,11 @@ def main():
     try:
         handle_commands(state)
         tidy_finds(state)
+        if RUN_MODE == "quick":  # manual: is everything still for sale? then refresh the sheet
+            run["gone"] = recheck_finds(state, RECHECK_MINUTES)
+            save_state(state)
+            log_to_sheet(state)
+            return
         if RUN_MODE == "digest":
             send_digest(state)
             log_to_sheet(state)
