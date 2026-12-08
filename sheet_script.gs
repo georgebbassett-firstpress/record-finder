@@ -1,9 +1,9 @@
 /**
- * First Press record finder -> Google Sheet (v3: vibes column, full refresh, extra tabs).
+ * First Press record finder -> Google Sheet (v4: By seller rows hide with the controls, Sellers overview).
  * Paste into the sheet's Extensions > Apps Script. To update an existing deployment
  * without changing its URL: Deploy > Manage deployments > pencil > Version: New version > Deploy.
  */
-const VERSION = 3;
+const VERSION = 4;
 const FINDS = 'Finds';
 const BY_SELLER = 'By seller';
 const HEAD = ['Found', 'Seller', 'Rating', 'From', 'Record', 'Media', 'Sleeve', 'Price £',
@@ -93,7 +93,7 @@ function rebuildBySeller(ss, finds) {
       '',
       `="Avg vibes " & IFERROR(TEXT(AVERAGEIFS(${rng('F')}, ${rng('H')}, TRUE), "0.0"), "-")`,
       `=HYPERLINK("https://www.discogs.com/seller/${s}/profile","Open shop")`,
-      showFormula(top), `=IF(G${top}="Open shop", IFERROR(TRIM(LEFT(A${top}, FIND("(", A${top})-1)), TRIM(A${top})), "")`]);
+      `=COUNTIFS(${rng('H')}, TRUE)>0`, `=IF(G${top}="Open shop", IFERROR(TRIM(LEFT(A${top}, FIND("(", A${top})-1)), TRIM(A${top})), "")`]);
     r++;
     g.forEach(x => {
       rows.push(['   ' + x[C['Record']], x[C['Media']] + '/' + x[C['Sleeve']], x[C['Cost £']], x[C['Discogs £']],
@@ -101,7 +101,7 @@ function rebuildBySeller(ss, finds) {
                  `=HYPERLINK("${x[C['Link']]}","Buy")`, showFormula(r), `=IF(A${r}="", "", I${r - 1})`]);
       r++;
     });
-    rows.push(['', '', '', '', '', '', '', showFormula(r), '']);
+    rows.push(['', '', '', '', '', '', '', `=H${top}`, '']);
     r++;
   });
   out.getRange(1, 1, 1, 9).setValues([['Seller / record', 'Grade', 'Cost £', 'Discogs £',
@@ -111,35 +111,60 @@ function rebuildBySeller(ss, finds) {
   out.setFrozenRows(1);
   out.setColumnWidth(1, 420);
   out.hideColumns(9);
+  applyShowFilter(out);
+}
+
+/** Hide By seller rows whose Show (column H) is FALSE. */
+function applyShowFilter(sh) {
+  SpreadsheetApp.flush();  // let the Show formulas recalculate first
+  let f = sh.getFilter();
+  if (f) f.remove();
+  if (sh.getLastRow() < 2) return;
+  f = sh.getRange(1, 1, sh.getLastRow(), 9).createFilter();
+  f.setColumnFilterCriteria(8, SpreadsheetApp.newFilterCriteria().setHiddenValues(['FALSE']).build());
+}
+
+/** Runs by itself when George edits the sheet: changing a control re-hides rows. */
+function onEdit(e) {
+  const sh = e.range.getSheet();
+  if (sh.getName() === BY_SELLER && e.range.getColumn() >= 11 && e.range.getRow() <= CONTROLS.length) {
+    applyShowFilter(sh);
+  }
 }
 
 /** "Sellers" tab: one row per seller, all live formulas on the Finds tab, so the
- *  boxes in column B re-filter it instantly. Created once; George's values are kept. */
+ *  yellow boxes re-filter it instantly. Rebuilt only when its layout changes;
+ *  the values in the yellow boxes are kept. */
+const SELLERS_LAYOUT = 'sellers-v2';
+
 function ensureSellersTab(ss) {
-  if (ss.getSheetByName('Sellers')) return;
-  const sh = ss.insertSheet('Sellers', 0);
-  sh.getRange('A1').setValue('Sellers to look at: change the yellow boxes to re-filter').setFontWeight('bold');
-  const ctl = [['Min price £', 5], ['Max price £', 15], ['Min vibes', ''], ['Format (All, LP, 12", 7")', 'All'],
-               ['Min records', 10]];
-  sh.getRange(2, 1, ctl.length, 2).setValues(ctl);
-  sh.getRange(2, 2, ctl.length, 1).setBackground('#fff3b0');
+  let sh = ss.getSheetByName('Sellers');
+  if (sh && sh.getRange('A1').getNote() === SELLERS_LAYOUT) return;
+  let keep = [[5], [15], [''], ['All'], [10]];
+  if (sh) { keep = sh.getRange('B2:B6').getValues(); ss.deleteSheet(sh); }
+  sh = ss.insertSheet('Sellers', 0);
+  sh.getRange('A1').setValue('Sellers to concentrate on. Change the yellow boxes to re-filter; most records first.')
+    .setFontWeight('bold').setNote(SELLERS_LAYOUT);
+  sh.getRange(2, 1, 5, 1).setValues([['Min price £'], ['Max price £'], ['Min vibes'],
+                                     ['Format (All, LP, 12", 7")'], ['Min records']]);
+  sh.getRange(2, 2, 5, 1).setValues(keep).setBackground('#fff3b0');
   sh.getRange('B5').setDataValidation(SpreadsheetApp.newDataValidation()
     .requireValueInList(['All', 'LP', '12"', '7"'], true).build());
-  const inner = `"select B, C, D, count(H), sum(H), max(I), avg(L), avg(P), sum(N) where H >= "&B2&" and H <= "&B3` +
+  const inner = `"select B, C, D, count(H), sum(H), max(I), avg(L), avg(P), sum(M) where H >= "&B2&" and H <= "&B3` +
     `&IF(B4="", "", " and P >= "&B4)&IF(OR(B5="", B5="All"), "", " and E contains '"&B5&"'")` +
     `&" group by B, C, D label B 'Seller', C 'Rating', D 'From', count(H) 'Records', sum(H) 'Records £', ` +
-    `max(I) 'Postage £', avg(L) 'Avg below Discogs', avg(P) 'Avg vibes', sum(N) 'Margin £'"`;
-  sh.getRange('A8').setFormula(`=IFERROR(QUERY(QUERY(Finds!A1:T, ${inner}, 1), "select * where Col4 >= "&B6&" order by Col4 desc", 1), "No sellers match these filters")`);
-  sh.getRange('J8').setValue('Total cost £').setFontWeight('bold');
+    `max(I) 'Postage £ (1 parcel)', avg(L) 'Avg below Discogs', avg(P) 'Avg vibes', sum(M) 'Your shop value £'"`;
+  sh.getRange('A8').setFormula(`=IFERROR(QUERY(QUERY(Finds!A1:T, ${inner}, 1), "select * where Col4 >= "&B6&" order by Col4 desc", 1), "No sellers match these boxes")`);
+  sh.getRange('J8:L8').setValues([['Total cost £', 'Margin £', 'Shop']]);
   sh.getRange('J9').setFormula('=ARRAYFORMULA(IF(A9:A="", "", E9:E + F9:F))');
-  sh.getRange('K8').setValue('Shop').setFontWeight('bold');
-  sh.getRange('K9').setFormula('=ARRAYFORMULA(IF(A9:A="", "", HYPERLINK("https://www.discogs.com/seller/"&A9:A&"/profile", "Open shop")))');
-  sh.getRange('A8:K8').setFontWeight('bold').setBackground('#f1efe8');
+  sh.getRange('K9').setFormula('=ARRAYFORMULA(IF(A9:A="", "", I9:I - J9:J))');
+  sh.getRange('L9').setFormula('=ARRAYFORMULA(IF(A9:A="", "", HYPERLINK("https://www.discogs.com/seller/"&A9:A&"/profile", "Open shop")))');
+  sh.getRange('A8:L8').setFontWeight('bold').setBackground('#f1efe8');
   sh.getRange('B9:B').setNumberFormat('0.0%');
   sh.getRange('G9:G').setNumberFormat('0%');
   sh.getRange('H9:H').setNumberFormat('0.0');
   sh.getRange('E9:F').setNumberFormat('£0.00');
-  sh.getRange('I9:J').setNumberFormat('£0.00');
+  sh.getRange('I9:K').setNumberFormat('£0.00');
   sh.setFrozenRows(8);
   sh.setColumnWidth(1, 220);
 }
