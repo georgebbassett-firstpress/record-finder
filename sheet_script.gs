@@ -79,7 +79,12 @@ function rebuildBySeller(ss, finds) {
   const sum = (g, k) => g.reduce((t, r) => t + (Number(r[C[k]]) || 0), 0);
   const sellers = Object.keys(groups).sort((a, b) => sum(groups[b], 'Margin £') - sum(groups[a], 'Margin £'));
   const rows = [], bold = [];
-  let r = 2;  // sheet row being written
+  // Rows 2-8 stay clear (always shown) so the controls in K:L never get hidden.
+  for (let i = 2; i <= CONTROLS.length + 1; i++) {
+    rows.push([i === 2 ? 'Set the filter controls on the right (columns K–L); rows that don\'t match are hidden.' : '',
+               '', '', '', '', '', '', '=TRUE', '']);
+  }
+  let r = CONTROLS.length + 2;  // sheet row being written
   sellers.forEach(s => {
     const g = groups[s].sort((a, b) => b[C['Margin £']] - a[C['Margin £']]);
     const top = r, first = r + 1, last = r + g.length;
@@ -108,6 +113,7 @@ function rebuildBySeller(ss, finds) {
     'Your shop £ → margin', 'Vibes', 'Link', 'Show', 'Dealer']]).setFontWeight('bold');
   out.getRange(2, 1, rows.length, 9).setValues(rows);
   bold.forEach(i => out.getRange(i, 1, 1, 7).setFontWeight('bold').setBackground('#f1efe8'));
+  out.getRange(2, 1).setFontStyle('italic');
   out.setFrozenRows(1);
   out.setColumnWidth(1, 420);
   out.hideColumns(9);
